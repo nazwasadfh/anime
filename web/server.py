@@ -16,6 +16,7 @@ import json
 import os
 import re
 import secrets
+import shutil
 import subprocess
 import sys
 import threading
@@ -27,6 +28,8 @@ import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+import oa  # noqa: E402  (OglądajAnime, the second source)
 ANILIST = os.environ.get("ANIME_ANILIST_URL") or "https://graphql.anilist.co"
 AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
 SECRET = secrets.token_bytes(32)
@@ -41,7 +44,8 @@ HIST_DIR = os.environ.get("ANI_CLI_HIST_DIR") or os.path.join(
 HISTFILE = os.path.join(HIST_DIR, "ani-hsts")
 
 CONFIG_DEFAULTS = {"mode": "sub", "quality": "best", "player": "auto", "skip": "0", "menu": "fzf",
-                   "download_dir": "", "port": "8686", "host": "127.0.0.1", "open": "1"}
+                   "download_dir": "", "port": "8686", "host": "127.0.0.1", "open": "1",
+                   "source": "ani-cli", "oa_lang": "dub", "oa_login": "", "oa_pass": ""}
 
 
 TERMUX = bool(os.environ.get("TERMUX_VERSION")) or "/com.termux/" in os.environ.get("PREFIX", "")
@@ -163,12 +167,79 @@ def write_config(changes):
         if k in cfg:
             cfg[k] = re.sub(r"[\r\n]", "", str(v))
     os.makedirs(os.path.dirname(CONFIG_FILE), exist_ok=True)
-    with open(CONFIG_FILE + ".new", "w") as f:
+    old = os.umask(0o077)  # it can hold the OglądajAnime password
+    try:
+        f = open(CONFIG_FILE + ".new", "w")
+    finally:
+        os.umask(old)
+    with f:
         f.write("# anime settings: edit here or with `anime --settings`\n")
         for k, v in cfg.items():
             f.write(f"{k}={v}\n")
     os.replace(CONFIG_FILE + ".new", CONFIG_FILE)
     return cfg
+
+
+def public_config(cfg=None):
+    """the settings for the page: no password; "mode" is the active source's"""
+    cfg = dict(cfg or read_config())
+    cfg["oa_account"] = bool(cfg.pop("oa_pass", "")) and bool(cfg.get("oa_login"))
+    if cfg.get("source") == "oa":
+        cfg["mode"] = cfg.get("oa_lang") or "dub"
+    return cfg
+
+
+def is_oa(cfg=None):
+    return (cfg or read_config()).get("source") == "oa"
+
+
+def oa_call(fn, *args, **kw):
+    try:
+        return fn(*args, **kw)
+    except oa.OAError as e:
+        raise ApiError(str(e), e.status)
+
+
+def oa_slug(al, meta=None):
+    """OglądajAnime's slug of an AniList id, matched by the MyAnimeList id"""
+    al = str(al)
+    slug = state.get("oa_ids", al)
+    if slug:
+        return slug
+    meta = meta or media_detail(al)
+    tt = meta["title"]
+    titles = [tt.get("romaji"), tt.get("english")] + (meta.get("synonyms") or [])[:2]
+    seen, checked, fallback = set(), 0, None
+    for title in titles:
+        if not title or title.lower() in seen:
+            continue
+        seen.add(title.lower())
+        for r in oa_call(oa.search, title)[:6]:
+            if fallback is None and r["title"].lower() in seen:
+                fallback = r["slug"]
+            if meta.get("idMal") and checked < 10:
+                checked += 1
+                try:
+                    if oa.mal_id(r["slug"]) == meta["idMal"]:
+                        slug = r["slug"]
+                        break
+                except oa.OAError:
+                    continue
+        if slug:
+            break
+    slug = slug or (fallback if not meta.get("idMal") else None)
+    if not slug:
+        raise ApiError("This anime was not found on OglądajAnime", 404)
+    state.update(lambda d: d.setdefault("oa_ids", {}).__setitem__(al, slug))
+    return slug
+
+
+def oa_episodes(slug):
+    key = "oaeps:" + slug
+    hit = cache.get(key)
+    if hit is None:
+        hit = cache.put(key, oa_call(oa.episodes, slug), 600)
+    return hit
 
 
 def read_history():
@@ -590,6 +661,9 @@ class Handler(BaseHTTPRequestHandler):
             text = q.get("q", "").strip()
             if not text:
                 return {"items": []}
+            if is_oa():
+                qry = "query($q:String){ Page(perPage:30){ media(search:$q, type:ANIME, isAdult:false){ %s } } }" % CARD
+                return {"items": anilist(qry, {"q": text})["Page"]["media"]}
             pairs = search(text)
             meta = {}
             try:
@@ -631,8 +705,11 @@ class Handler(BaseHTTPRequestHandler):
                         "progress": {k.split(":", 1)[1]: v for k, v in state.get("progress", default={}).items()
                                      if k.split(":", 1)[0] == al},
                         "history": next((h for h in read_history() if str(h["al"]) == al), None),
-                        "settings": read_config()}
+                        "settings": public_config()}
             if sub == "episodes" and method == "GET":
+                if is_oa():
+                    slug = oa_slug(al)
+                    return {"episodes": [e["num"] for e in oa_episodes(slug)], "id": "oa:" + slug, "source": "oa"}
                 aid = resolve(al)
                 return {"episodes": episodes(aid), "id": aid}
             if sub == "watched" and method == "POST":
@@ -655,6 +732,13 @@ class Handler(BaseHTTPRequestHandler):
             if not al.isdigit() or not ep:
                 raise ApiError("al and ep are required", 400)
             cfg = read_config()
+            if is_oa(cfg):
+                link, _, _ = oa_call(oa.stream, oa_slug(al), ep, b.get("mode") or cfg["oa_lang"],
+                                     b.get("quality") or cfg["quality"])
+                run_api("oa-play", link["video"], link["referer"], link["user_agent"],
+                        f"{title_of(al, media_detail(al))} - episode {ep}", timeout=60)
+                mark_watched(al, ep)
+                return {"ok": True}
             aid = resolve(al)
             run_api("play", aid, title_of(al), ep, b.get("mode") or cfg["mode"], b.get("quality") or cfg["quality"], timeout=120)
             mark_watched(al, ep)
@@ -693,11 +777,25 @@ class Handler(BaseHTTPRequestHandler):
 
         if name == "settings":
             if method == "GET":
-                return dict(read_config(), termux=TERMUX)
+                return dict(public_config(), termux=TERMUX, ytdlp=bool(shutil.which("yt-dlp")))
             if method == "POST":
                 b = self.body_json()
-                allowed = {k: v for k, v in b.items() if k in ("mode", "quality", "player", "skip", "download_dir")}
-                return write_config(allowed)
+                allowed = {k: v for k, v in b.items() if k in ("mode", "quality", "player", "skip", "download_dir",
+                                                                "source", "oa_lang", "oa_login", "oa_pass")}
+                if "mode" in allowed and is_oa() and "source" not in allowed:
+                    allowed["oa_lang"] = allowed.pop("mode")
+                if allowed.get("source") not in (None, "ani-cli", "oa"):
+                    raise ApiError("Unknown source", 400)
+                for k in ("mode", "oa_lang"):
+                    if allowed.get(k) not in (None, "sub", "dub"):
+                        raise ApiError("Unknown audio", 400)
+                if allowed.get("oa_pass"):
+                    # check the account before saving it
+                    oa_call(oa.get_client().login, allowed.get("oa_login") or read_config()["oa_login"], allowed["oa_pass"])
+                elif "oa_login" in allowed:
+                    oa.get_client().jar.clear()
+                out = public_config(write_config(allowed))
+                return dict(out, termux=TERMUX, ytdlp=bool(shutil.which("yt-dlp")))
 
         if name == "history" and method == "GET":
             return {"items": read_history()}
@@ -705,6 +803,8 @@ class Handler(BaseHTTPRequestHandler):
         raise ApiError("Not found", 404)
 
     def history_add(self, al, ep):
+        if is_oa():
+            return  # ani-cli's history holds ani-cli's ids only
         def job():
             try:
                 run_api("history-add", resolve(al), title_of(al), ep, timeout=30)
@@ -743,6 +843,8 @@ class Handler(BaseHTTPRequestHandler):
         if not al.isdigit() or not ep:
             raise ApiError("al and ep are required", 400)
         cfg = read_config()
+        if is_oa(cfg):
+            return self.oa_stream(q, al, ep, cfg)
         mode = q.get("mode") or cfg["mode"]
         aid = resolve(al)
         key = f"links:{aid}:{ep}:{mode}"
@@ -771,6 +873,22 @@ class Handler(BaseHTTPRequestHandler):
                 "options": [{"i": i, "label": f'{l["quality"]}{"p" if l["quality"].isdigit() else ""}, {l["server"]}'}
                             for i, l in enumerate(links)],
                 "selected": links.index(link)}
+
+    def oa_stream(self, q, al, ep, cfg):
+        lang = q.get("mode") if q.get("mode") in ("sub", "dub") else cfg["oa_lang"]
+        quality = q.get("quality") or cfg["quality"]
+        slug = oa_slug(al)
+        pick = int(q["pick"]) if q.get("pick", "").isdigit() else None
+        key = f"oalink:{slug}:{ep}:{lang}:{quality}:{pick}"
+        hit = cache.get(key)
+        if hit is None:
+            hit = cache.put(key, oa_call(oa.stream, slug, ep, lang, quality, pick), 600)
+        link, ranked, i = hit
+        if pick is not None and pick >= len(ranked):
+            raise ApiError("No such player", 400)
+        src = proxy_url(link["video"], link["referer"], "")
+        return {"src": src, "hls": link["hls"], "subs": "", "mode": lang, "title": title_of(al, media_detail(al)),
+                "options": [{"i": n, "label": oa.label(p)} for n, p in enumerate(ranked)], "selected": i}
 
     def master(self, token):
         s = STREAMS.get(token)

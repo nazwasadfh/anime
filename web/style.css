@@ -263,7 +263,7 @@ select.sel {
 .watch-info h1 { font-size: var(--fs-l); line-height: 1.25; font-weight: 700; }
 .watch-info .sub { color: var(--text-2); font-size: var(--fs-s); margin-top: 2px; }
 .controls { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin: 14px 0 12px; }
-.controls .seg { grid-column: 1 / -1; }
+.controls .seg, .controls select { grid-column: 1 / -1; }
 .controls .seg button { flex: 1; }
 .controls .seg, .controls select { width: 100%; }
 .ep-picker { display: flex; gap: 6px; overflow-x: auto; scrollbar-width: none; padding: 2px 0 4px; scroll-snap-type: x proximity; }
@@ -309,6 +309,9 @@ video::cue { background: rgba(0,0,0,.6); font-size: 1.05em; }
 .setting .label { font-weight: 600; font-size: var(--fs-s); }
 .setting small { display: block; color: var(--text-3); font-size: var(--fs-xs); margin-top: 2px; font-weight: 400; }
 .setting input[type=text] { min-height: 44px; width: min(240px, 46vw); padding: 0 12px; border-radius: var(--r); border: 1px solid var(--line); background: var(--ink-2); font-size: 16px; }
+.setting:has(.account) { flex-wrap: wrap; }
+.account { display: flex; flex-wrap: wrap; gap: 8px; flex: 1 1 100%; }
+.account input, .setting .account input[type=text] { flex: 1 1 160px; width: auto; min-height: 44px; padding: 0 12px; border-radius: var(--r); border: 1px solid var(--line); background: var(--ink-2); font-size: 16px; }
 .switch { position: relative; width: 48px; height: 28px; flex: none; }
 .switch input { position: absolute; inset: 0; opacity: 0; margin: 0; cursor: pointer; }
 .switch span { position: absolute; inset: 0; background: var(--ink-2); border: 1px solid var(--line); border-radius: 14px; pointer-events: none; }

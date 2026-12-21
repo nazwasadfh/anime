@@ -32,6 +32,7 @@ History is shared with ani-cli, so `ani-cli -c` and `anime` continue from the sa
 - [fzf](https://github.com/junegunn/fzf) (or `rofi` / `dmenu`) for the menus
 - [mpv](https://mpv.io) (or vlc / iina) to play in a player
 - `python3` for the web browser (standard library only, nothing to `pip install`)
+- For OglądajAnime only: `python3`, [yt-dlp](https://github.com/yt-dlp/yt-dlp) and an account on ogladajanime.pl
 
 ## Installation
 
@@ -62,7 +63,7 @@ Uninstall: `... install.sh | sh -s -- --uninstall` (settings and history are kep
 `anime` detects Termux by itself:
 
 ```sh
-pkg install curl fzf python termux-tools   # plus ani-cli, see its install guide for Android
+pkg install curl fzf python termux-tools yt-dlp   # plus ani-cli, see its install guide for Android
 curl -fsSL https://raw.githubusercontent.com/nazwasadfh/anime/main/install.sh | sh
 termux-setup-storage                        # lets ani-cli pass headers and subtitles to mpv-android
 anime --check
@@ -102,6 +103,28 @@ anime --settings             # change the saved settings
 
 Any other option goes to ani-cli: `-e`, `-q`, `-S`, `-d` (download), `-v` (vlc),
 `-s` (syncplay), `--skip`, `-N`, `--rofi`, ...
+
+## OglądajAnime: Polish audio and subtitles
+
+The second source, next to ani-cli. [ogladajanime.pl](https://ogladajanime.pl) has
+Polish subtitles, Polish dubbing and voice-over. It shows episodes only to signed-in
+users, so it needs your account there.
+
+1. Choose it in the settings (`anime --settings` → Source, or Settings in the web browser).
+2. Sign in with your OglądajAnime login and password. They are checked, then saved in
+   `~/.config/anime/config`, which only you can read.
+3. Pick the language: Polish audio (dubbing or voice-over) or Polish subtitles.
+
+```sh
+anime --oa frieren -e 3          # this run only, without changing the settings
+anime --oa --sub frieren         # Polish subtitles
+```
+
+The site hosts no videos: each episode has players on other sites (cda.pl, sibnet, vk,
+Dailymotion, ...). `anime` tries them best first and gets the video with yt-dlp. If one
+is dead, the next one plays. In the web browser, the player list under the video shows
+every player of the episode with its host, quality and translation group. Anime pages
+are matched to AniList by their MyAnimeList id.
 
 ## The web browser
 

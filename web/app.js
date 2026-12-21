@@ -5,6 +5,8 @@ const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
 const view = $("#view");
 let cleanup = null; // set by a page that needs to stop things when it is left
+let SRC = "ani-cli"; // the source in the settings: "ani-cli" or "oa" (OglądajAnime)
+const modeKey = (al) => `mode:${SRC}:${al}`;
 
 // --- helpers ----------------------------------------------------------------
 
@@ -239,10 +241,13 @@ function nextUp(eps, d) {
   return { ep: eps[0] };
 }
 
+const modeNames = () => (SRC === "oa" ? { sub: "Polish subtitles", dub: "Polish audio" } : { sub: "Japanese", dub: "English dub" });
+
 function modeSwitch(id, mode) {
+  const n = modeNames();
   return `<div class="seg" id="${id}" role="group" aria-label="Audio">
-    <button type="button" data-m="sub" aria-pressed="${mode === "sub"}">Japanese</button>
-    <button type="button" data-m="dub" aria-pressed="${mode === "dub"}">English dub</button></div>`;
+    <button type="button" data-m="sub" aria-pressed="${mode === "sub"}">${n.sub}</button>
+    <button type="button" data-m="dub" aria-pressed="${mode === "dub"}">${n.dub}</button></div>`;
 }
 
 async function pageAnime(al) {
@@ -256,7 +261,8 @@ async function pageAnime(al) {
     return;
   }
   const m = d.media;
-  let mode = sessionStorage.getItem("mode:" + al) || d.settings.mode || "sub";
+  SRC = d.settings.source || SRC;
+  let mode = sessionStorage.getItem(modeKey(al)) || d.settings.mode || "sub";
   const desc = cleanDesc(m.description);
   const studio = (m.studios?.nodes || [])[0]?.name;
   const alt = m.title.romaji && m.title.romaji !== titleOf(m) ? m.title.romaji : m.title.native || "";
@@ -311,7 +317,7 @@ async function pageAnime(al) {
   });
   const setMode = (v) => {
     mode = v;
-    sessionStorage.setItem("mode:" + al, v);
+    sessionStorage.setItem(modeKey(al), v);
     $$("#mode button").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.m === v)));
   };
   $$("#mode button").forEach((b) => (b.onclick = () => setMode(b.dataset.m)));
@@ -397,7 +403,7 @@ async function pageAnime(al) {
 
 async function pageWatch(al, ep) {
   ep = decodeURIComponent(ep);
-  let mode = query().get("mode") || sessionStorage.getItem("mode:" + al) || "";
+  let mode = query().get("mode") || sessionStorage.getItem(modeKey(al)) || "";
   view.innerHTML = `
     <div class="player" id="player">
       <video id="video" controls autoplay playsinline preload="auto" crossorigin="anonymous"></video>
@@ -450,7 +456,7 @@ async function pageWatch(al, ep) {
   const setModeUi = () => $$("#pmode button").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.m === mode)));
   $$("#pmode button").forEach((b) => (b.onclick = () => {
     if (b.dataset.m === mode) return;
-    sessionStorage.setItem("mode:" + al, b.dataset.m);
+    sessionStorage.setItem(modeKey(al), b.dataset.m);
     startAt = video.currentTime || 0;
     mode = b.dataset.m;
     setModeUi();
@@ -541,7 +547,8 @@ async function pageWatch(al, ep) {
       $("#source").innerHTML = s.options.map((o) => `<option value="${o.i}" ${o.i === s.selected ? "selected" : ""}>${esc(o.label)}</option>`).join("");
       attach(s);
     } catch (e) {
-      say(`${esc(e.message)}${mode === "dub" ? "<br>Switch to Japanese audio." : ""}`);
+      const other = modeNames()[mode === "dub" ? "sub" : "dub"];
+      say(`${esc(e.message)}<br>Try ${esc(other)}${$("#source").options.length > 1 ? " or another player" : ""}.`);
     }
   };
   $("#source").onchange = () => { startAt = video.currentTime || 0; load($("#source").value); };
@@ -654,12 +661,23 @@ async function pageSettings() {
   view.innerHTML = `<div class="page"><h1 class="page-title">Settings</h1><div id="set">${spinner()}</div></div>`;
   let s;
   try { s = await api("settings"); } catch (e) { $("#set").innerHTML = errorBox(e.message); return; }
+  SRC = s.source;
+  const oaOn = SRC === "oa";
   const opt = (v, cur, l = v) => `<option value="${esc(v)}" ${v === cur ? "selected" : ""}>${esc(l)}</option>`;
   const players = s.termux
     ? [["auto", "Automatic (mpv)"], ["mpv", "mpv-android"], ["vlc", "VLC for Android"]]
     : [["auto", "Automatic"], ["mpv", "mpv"], ["vlc", "VLC"], ["iina", "IINA"], ["syncplay", "Syncplay"]];
   $("#set").innerHTML = `<div class="settings">
-      <div class="setting"><div class="label">Audio<small>Japanese with English subtitles, or the English dub.</small></div>${modeSwitch("s-mode", s.mode)}</div>
+      <div class="setting"><label class="label" for="s-src">Source<small>Where the episodes come from.</small></label>
+        <select class="sel" id="s-src" name="source">${opt("ani-cli", s.source, "ani-cli")}${opt("oa", s.source, "OglądajAnime")}</select></div>
+      <div class="setting"><div class="label">Audio<small>${oaOn ? "Polish subtitles, or Polish audio (dubbing or voice-over)." : "Japanese with English subtitles, or the English dub."}</small></div>${modeSwitch("s-mode", s.mode)}</div>
+      ${oaOn ? `<form class="setting" id="s-oa" autocomplete="on">
+        <div class="label">OglądajAnime account<small>${s.oa_account ? `Signed in as ${esc(s.oa_login)}.` : "The site shows episodes only to signed-in users."}${s.ytdlp ? "" : " Install yt-dlp too: the videos are played with it."}</small></div>
+        <div class="account">
+          <input type="text" name="username" autocomplete="username" value="${esc(s.oa_login)}" placeholder="Login" aria-label="OglądajAnime login" required>
+          <input type="password" name="password" autocomplete="current-password" placeholder="${s.oa_account ? "New password" : "Password"}" aria-label="OglądajAnime password" required>
+          <button class="btn" type="submit">Sign in</button>
+        </div></form>` : ""}
       <div class="setting"><label class="label" for="s-q">Quality<small>The closest available is used.</small></label>
         <select class="sel" id="s-q" name="quality">${[["best", "Best"], ["1080", "1080p"], ["720", "720p"], ["480", "480p"], ["360", "360p"], ["worst", "Lowest"]].map(([v, l]) => opt(v, s.quality, l)).join("")}</select></div>
       <div class="setting"><label class="label" for="s-p">Player app<small>For “Open in the player app” and the terminal.</small></label>
@@ -678,6 +696,17 @@ async function pageSettings() {
     saveSetting("mode", b.dataset.m);
   }));
   $$("#set select").forEach((el) => (el.onchange = () => saveSetting(el.name, el.value)));
+  $("#s-src").onchange = async (e) => { await saveSetting("source", e.target.value); pageSettings(); };
+  if ($("#s-oa")) $("#s-oa").onsubmit = async (e) => {
+    e.preventDefault();
+    const f = e.target, btn = f.querySelector("button");
+    btn.disabled = true;
+    try {
+      await api("settings", { json: { oa_login: f.username.value.trim(), oa_pass: f.password.value } });
+      toast("Signed in");
+      pageSettings();
+    } catch (err) { toast(err.message, true); btn.disabled = false; }
+  };
   $("#s-skip").onchange = (e) => saveSetting("skip", e.target.checked ? "1" : "0");
   $("#s-dl").onchange = (e) => saveSetting("download_dir", e.target.value.trim());
 }
@@ -726,4 +755,4 @@ document.addEventListener("keydown", (e) => {
   else $("#search-input").focus();
 });
 window.addEventListener("hashchange", router);
-router();
+api("settings").then((s) => { SRC = s.source || SRC; }).catch(() => {}).finally(router);

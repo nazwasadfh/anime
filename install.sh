@@ -104,7 +104,7 @@ if [ "$termux" = 1 ]; then
     for _dep in fzf python3 termux-open-url; do
         command -v "$_dep" >/dev/null || _missing="$_missing $_dep"
     done
-    [ -n "$_missing" ] && warn "missing:$_missing. Install with: pkg install fzf python termux-tools"
+    [ -n "$_missing" ] && warn "missing:$_missing. Install with: pkg install fzf python termux-tools (and yt-dlp for OglądajAnime)"
     warn "To play in a player, install the mpv-android (or VLC) app, run termux-setup-storage, and see 'anime --check'"
 else
     for _dep in mpv fzf python3; do
