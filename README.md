@@ -118,6 +118,10 @@ anime --web
 | History | Everything you watched here or with ani-cli |
 | Settings | Sub/dub, quality, player, skip intro, download folder |
 
+On a phone the pages use a bottom tab bar, and turning the phone sideways during an
+episode switches to full screen. The browser can add the page to the home screen as an
+app, and the lock screen shows the title with play, pause and next-episode buttons.
+
 How it works:
 
 - Posters, descriptions and lists come from [AniList](https://anilist.co).

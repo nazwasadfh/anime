@@ -468,7 +468,9 @@ def to_vtt(text):
 
 STATIC = {"/": ("index.html", "text/html; charset=utf-8"), "/app.js": ("app.js", "text/javascript; charset=utf-8"),
           "/style.css": ("style.css", "text/css; charset=utf-8"), "/icon.svg": ("icon.svg", "image/svg+xml"),
-          "/vendor/hls.min.js": ("vendor/hls.min.js", "text/javascript; charset=utf-8")}
+          "/vendor/hls.min.js": ("vendor/hls.min.js", "text/javascript; charset=utf-8"),
+          "/manifest.webmanifest": ("manifest.webmanifest", "application/manifest+json"),
+          "/icon-192.png": ("icon-192.png", "image/png"), "/icon-512.png": ("icon-512.png", "image/png")}
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -569,7 +571,7 @@ class Handler(BaseHTTPRequestHandler):
         if name == "home" and method == "GET":
             season, year = season_now()
             qry = """query($season:MediaSeason,$year:Int){
-              trending: Page(perPage:24){ media(sort:TRENDING_DESC, type:ANIME, isAdult:false){ %s } }
+              trending: Page(perPage:24){ media(sort:TRENDING_DESC, type:ANIME, isAdult:false){ %s description(asHtml:false) } }
               season: Page(perPage:24){ media(season:$season, seasonYear:$year, sort:POPULARITY_DESC, type:ANIME, isAdult:false){ %s } }
               popular: Page(perPage:24){ media(sort:POPULARITY_DESC, type:ANIME, isAdult:false){ %s } }
               top: Page(perPage:24){ media(sort:SCORE_DESC, type:ANIME, isAdult:false){ %s } } }""" % ((CARD,) * 4)
@@ -766,7 +768,7 @@ class Handler(BaseHTTPRequestHandler):
             src = proxy_url(link["video"], link["referer"], link["origin"])
         return {"src": src, "hls": link["hls"], "subs": f"/subs/{token}.vtt" if subs else "",
                 "mode": mode, "title": title_of(al),
-                "options": [{"i": i, "label": f'{l["quality"]}{"p" if l["quality"].isdigit() else ""} · {l["server"]}'}
+                "options": [{"i": i, "label": f'{l["quality"]}{"p" if l["quality"].isdigit() else ""}, {l["server"]}'}
                             for i, l in enumerate(links)],
                 "selected": links.index(link)}
 
