@@ -254,3 +254,9 @@ video::cue { background: rgba(0,0,0,.55); font-size: 1.05em; text-shadow: 0 0 4p
   .field { grid-template-columns: 1fr; }
   .hero { min-height: 340px; }
 }
+
+/* touch screens (phones, Termux): no hover, so show the small buttons */
+@media (hover: none) {
+  .ep .mpv, .wcard .x { opacity: 1; }
+  .scroll-btn { display: none; }
+}

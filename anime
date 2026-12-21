@@ -23,7 +23,7 @@
 # Parts adapted from ani-cli (https://github.com/pystardust/ani-cli), GPL-3.0.
 
 # shellcheck disable=SC2034,SC2154 # variables used by the functions loaded from ani-cli
-version_number="1.0.0"
+version_number="1.1.0"
 repo="nazwasadfh/anime"
 repo_raw="${ANIME_RAW:-https://raw.githubusercontent.com/$repo/main}"
 
@@ -53,6 +53,28 @@ need_ani_cli() {
         die "ani-cli not found. Install it (https://github.com/pystardust/ani-cli#install) or set ANI_CLI_PATH."
 }
 ani_cli_version() { [ -r "$ani_cli" ] && sed -nE 's/^version_number="([^"]+)"$/\1/p' "$ani_cli"; }
+
+# Termux on Android: no sudo, players are Android apps (started with `am`)
+is_termux() {
+    [ -n "${TERMUX_VERSION:-}" ] && return 0
+    case "${PREFIX:-}" in */com.termux/*) return 0 ;; esac
+    [ -d /data/data/com.termux/files/usr ] && [ "$(uname -o 2>/dev/null)" = Android ]
+}
+termux=0
+is_termux && termux=1
+
+# the player name ani-cli expects for a player setting
+player_cmd() {
+    if [ "$termux" = 1 ]; then
+        case "$1" in
+            mpv | android_mpv) printf android_mpv ;;
+            vlc | android_vlc) printf android_vlc ;;
+            *) printf "%s" "$1" ;;
+        esac
+    else
+        printf "%s" "$1"
+    fi
+}
 
 hist_dir="${ANI_CLI_HIST_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/ani-cli}"
 histfile="$hist_dir/ani-hsts"
@@ -101,7 +123,7 @@ apply_env() {
     export ANI_CLI_MODE ANI_CLI_QUALITY ANI_CLI_SKIP_INTRO ANI_CLI_MENU
     unset ANI_CLI_PLAYER ANI_CLI_DOWNLOAD_DIR
     _pl="${env_player:-$cfg_player}"
-    [ -n "$_pl" ] && [ "$_pl" != auto ] && ANI_CLI_PLAYER="$_pl" && export ANI_CLI_PLAYER
+    [ -n "$_pl" ] && [ "$_pl" != auto ] && ANI_CLI_PLAYER="$(player_cmd "$_pl")" && export ANI_CLI_PLAYER
     _dl="${env_dl:-$cfg_download_dir}"
     [ -n "$_dl" ] && ANI_CLI_DOWNLOAD_DIR="$_dl" && export ANI_CLI_DOWNLOAD_DIR
     return 0
@@ -227,7 +249,11 @@ settings_menu() {
             Language*) [ "$cfg_mode" = sub ] && cfg_mode=dub || cfg_mode=sub ;;
             Quality*) _v="$(printf "%s\n" best 1080 720 480 360 worst | pick "Quality>")" && cfg_quality="$_v" ;;
             Player*)
-                _v="$(printf "%s\n" "auto (as ani-cli picks)" mpv vlc iina syncplay | pick "Player>")" &&
+                if [ "$termux" = 1 ]; then
+                    _v="$(printf "%s\n" "auto (mpv-android)" "mpv (mpv-android app)" "vlc (VLC for Android app)" | pick "Player>")"
+                else
+                    _v="$(printf "%s\n" "auto (as ani-cli picks)" mpv vlc iina syncplay | pick "Player>")"
+                fi &&
                     cfg_player="${_v%% *}"
                 ;;
             Skip*)
@@ -345,7 +371,8 @@ load_ani_funcs() {
 
 detect_player() {
     _pl="${env_player:-$cfg_player}"
-    [ -n "$_pl" ] && [ "$_pl" != auto ] && printf "%s" "$_pl" && return 0
+    [ -n "$_pl" ] && [ "$_pl" != auto ] && player_cmd "$_pl" && return 0
+    [ "$termux" = 1 ] && printf android_mpv && return 0
     case "$(uname -a | cut -d " " -f 1,3-)" in
         *Darwin*) dep_ch_failover "iina,/Applications/IINA.app/Contents/MacOS/iina-cli,mpv,vlc" ;;
         *ndroid*) printf android_mpv ;;
@@ -421,10 +448,25 @@ start_web() {
     check_compat || { pause; return 0; }
     _open=""
     [ "${web_open:-$cfg_open}" = 1 ] && _open=--open
+    # Android stops background apps: keep Termux awake while serving
+    [ "$termux" = 1 ] && command -v termux-wake-lock >/dev/null && termux-wake-lock
     # ctrl+c stops the server and comes back here
     trap ':' INT
     python3 "$_wd/server.py" --anime "$self" --host "${web_host:-$cfg_host}" --port "${web_port:-$cfg_port}" $_open
     trap - INT
+    [ "$termux" = 1 ] && command -v termux-wake-unlock >/dev/null && termux-wake-unlock
+    return 0
+}
+
+# Termux: what Android players need
+termux_check() {
+    printf "\033[1;34mTermux detected: episodes open in the mpv-android or VLC app, or play in your phone's browser (anime --web).\033[0m\n"
+    [ -w /storage/emulated/0 ] ||
+        warn "Run termux-setup-storage: ani-cli passes the referrer and subtitles to mpv-android through a file in /storage/emulated/0/mpv"
+    [ -f /storage/emulated/0/mpv/mpv.conf ] && ! grep -q 'mpv.config.mp4' /storage/emulated/0/mpv/mpv.conf 2>/dev/null &&
+        warn "Add this line to mpv-android's mpv.conf: include=\"/storage/emulated/0/mpv/mpv.config.mp4\""
+    command -v termux-open-url >/dev/null || warn "termux-open-url is missing (pkg install termux-tools): the web browser tab will not open by itself"
+    return 0
 }
 
 # --- update -----------------------------------------------------------------
@@ -558,6 +600,7 @@ case "$action" in
         check_compat || exit 2
         _wd="$(web_dir)" || die "Web files not found"
         command -v python3 >/dev/null || warn "python3 is missing: the web browser needs it"
+        [ "$termux" = 1 ] && termux_check
         printf "\033[1;32mOK: anime %s works with ani-cli %s (%s), web files in %s\033[0m\n" \
             "$version_number" "$(ani_cli_version)" "$ani_cli" "$_wd"
         exit 0

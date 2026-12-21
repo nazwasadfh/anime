@@ -44,6 +44,21 @@ CONFIG_DEFAULTS = {"mode": "sub", "quality": "best", "player": "auto", "skip": "
                    "download_dir": "", "port": "8686", "host": "127.0.0.1", "open": "1"}
 
 
+TERMUX = bool(os.environ.get("TERMUX_VERSION")) or "/com.termux/" in os.environ.get("PREFIX", "")
+
+
+def open_browser(url):
+    """a browser tab; on Termux through Android (termux-open-url)"""
+    if TERMUX:
+        try:
+            subprocess.Popen(["termux-open-url", url], stdin=subprocess.DEVNULL,
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            return
+        except OSError:
+            pass
+    webbrowser.open(url)
+
+
 class ApiError(Exception):
     def __init__(self, message, status=502):
         super().__init__(message)
@@ -676,7 +691,7 @@ class Handler(BaseHTTPRequestHandler):
 
         if name == "settings":
             if method == "GET":
-                return read_config()
+                return dict(read_config(), termux=TERMUX)
             if method == "POST":
                 b = self.body_json()
                 allowed = {k: v for k, v in b.items() if k in ("mode", "quality", "player", "skip", "download_dir")}
@@ -844,10 +859,12 @@ def main():
     shown = "localhost" if a.host in ("127.0.0.1", "0.0.0.0", "::") else a.host
     url = f"http://{shown}:{a.port}/"
     print(f"\033[1;34manime web browser: {url}\033[0m  (ctrl+c to stop)", flush=True)
+    if TERMUX:
+        print("Termux: keep Termux running in the background while you watch (its notification stays on).", flush=True)
     if a.host == "0.0.0.0":
         print("Other devices on your network can open it with this computer's IP address and the same port.", flush=True)
     if a.open:
-        threading.Timer(0.6, lambda: webbrowser.open(url)).start()
+        threading.Timer(0.6, lambda: open_browser(url)).start()
     try:
         httpd.serve_forever()
     except KeyboardInterrupt:

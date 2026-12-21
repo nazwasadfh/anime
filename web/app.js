@@ -587,7 +587,7 @@ async function pageSettings() {
       <div class="field"><div>Quality<small>Best available, or the closest match.</small></div>
         <select class="sel" name="quality">${["best", "1080", "720", "480", "360", "worst"].map((v) => opt(v, s.quality)).join("")}</select></div>
       <div class="field"><div>Player<small>Used by “Open in player” and the terminal.</small></div>
-        <select class="sel" name="player">${[["auto", "Automatic"], ["mpv", "mpv"], ["vlc", "VLC"], ["iina", "IINA"], ["syncplay", "Syncplay"]].map(([v, l]) => opt(v, s.player, l)).join("")}</select></div>
+        <select class="sel" name="player">${(s.termux ? [["auto", "Automatic (mpv-android)"], ["mpv", "mpv-android app"], ["vlc", "VLC for Android app"]] : [["auto", "Automatic"], ["mpv", "mpv"], ["vlc", "VLC"], ["iina", "IINA"], ["syncplay", "Syncplay"]]).map(([v, l]) => opt(v, s.player, l)).join("")}</select></div>
       <div class="field"><div>Skip intro<small>Needs ani-skip; mpv only.</small></div>
         <label class="switch"><input type="checkbox" name="skip" ${s.skip === "1" ? "checked" : ""}><span></span></label></div>
       <div class="field"><div>Download folder<small>For <code>anime -d</code> and the menu.</small></div>

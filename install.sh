@@ -5,8 +5,9 @@
 #
 # 1. requires ani-cli to be installed
 # 2. updates ani-cli (ani-cli -U, with sudo when needed)
-# 3. installs `anime` to $BIN_DIR (default /usr/local/bin) and the web
-#    browser files to $SHARE_DIR (default /usr/local/share/anime)
+# 3. installs `anime` to $BIN_DIR (default /usr/local/bin, on Termux
+#    $PREFIX/bin) and the web browser files to $SHARE_DIR (default
+#    <BIN_DIR>/../share/anime)
 #
 # Options (after `sh -s --`):
 #   --uninstall              remove anime (settings and history are kept)
@@ -19,7 +20,14 @@ set -u
 
 repo="nazwasadfh/anime"
 branch="${ANIME_BRANCH:-main}"
-bin_dir="${BIN_DIR:-/usr/local/bin}"
+# Termux (Android): everything lives under $PREFIX, no sudo
+termux=0
+{ [ -n "${TERMUX_VERSION:-}" ] || case "${PREFIX:-}" in */com.termux/*) true ;; *) false ;; esac; } && termux=1
+if [ "$termux" = 1 ]; then
+    bin_dir="${BIN_DIR:-$PREFIX/bin}"
+else
+    bin_dir="${BIN_DIR:-/usr/local/bin}"
+fi
 share_dir="${SHARE_DIR:-$(dirname "$bin_dir")/share/anime}"
 
 die() {
@@ -90,14 +98,24 @@ ani_cli="${ANI_CLI_PATH:-$(command -v ani-cli || true)}"
 
 command -v curl >/dev/null || die "curl is required"
 command -v tar >/dev/null || die "tar is required"
-for _dep in mpv fzf python3; do
-    command -v "$_dep" >/dev/null && continue
-    case "$_dep" in
-        mpv) warn "mpv not found: needed to play in a player (vlc and iina work too)" ;;
-        fzf) warn "fzf not found: the terminal menus need it (or rofi/dmenu)" ;;
-        python3) warn "python3 not found: the web browser (anime --web) needs it" ;;
-    esac
-done
+if [ "$termux" = 1 ]; then
+    info "Termux detected: installing to $bin_dir"
+    _missing=""
+    for _dep in fzf python3 termux-open-url; do
+        command -v "$_dep" >/dev/null || _missing="$_missing $_dep"
+    done
+    [ -n "$_missing" ] && warn "missing:$_missing. Install with: pkg install fzf python termux-tools"
+    warn "To play in a player, install the mpv-android (or VLC) app, run termux-setup-storage, and see 'anime --check'"
+else
+    for _dep in mpv fzf python3; do
+        command -v "$_dep" >/dev/null && continue
+        case "$_dep" in
+            mpv) warn "mpv not found: needed to play in a player (vlc and iina work too)" ;;
+            fzf) warn "fzf not found: the terminal menus need it (or rofi/dmenu)" ;;
+            python3) warn "python3 not found: the web browser (anime --web) needs it" ;;
+        esac
+    done
+fi
 
 # 2. update ani-cli
 if [ "$update_ani_cli" = 1 ]; then
@@ -136,6 +154,8 @@ fi
 remove_legacy
 info "Installing anime $new_version to $bin_dir/anime"
 as_owner "$bin_dir" install -m 755 "$src/anime" "$bin_dir/anime" || die "could not write $bin_dir/anime"
+# Android has no /bin/sh: point the script at Termux's shell
+[ "$termux" = 1 ] && command -v termux-fix-shebang >/dev/null && termux-fix-shebang "$bin_dir/anime"
 info "Installing the web browser to $share_dir/web"
 as_owner "$share_dir" rm -rf "$share_dir/web"
 as_owner "$share_dir" cp -R "$src/web" "$share_dir/web" || die "could not write $share_dir/web"

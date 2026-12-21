@@ -42,7 +42,7 @@ curl -fsSL https://raw.githubusercontent.com/nazwasadfh/anime/main/install.sh | 
 ```
 
 The installer updates ani-cli (`ani-cli -U`, with `sudo` only if its folder isn't
-writable), installs `anime` into `/usr/local/bin` and the web files into
+writable), installs `anime` into `/usr/local/bin` (`$PREFIX/bin` on Termux) and the web files into
 `/usr/local/share/anime`, then checks that your ani-cli version is supported. It
 also removes the old `ani-subdub` if it finds it.
 
@@ -56,6 +56,24 @@ From a git checkout: `sh install.sh --local`. Or run `./anime` straight from the
 
 Update: `anime -U` (updates ani-cli and anime).
 Uninstall: `... install.sh | sh -s -- --uninstall` (settings and history are kept).
+
+### Termux (Android)
+
+`anime` detects Termux by itself:
+
+```sh
+pkg install curl fzf python termux-tools   # plus ani-cli, see its install guide for Android
+curl -fsSL https://raw.githubusercontent.com/nazwasadfh/anime/main/install.sh | sh
+termux-setup-storage                        # lets ani-cli pass headers and subtitles to mpv-android
+anime --check
+```
+
+- It installs into `$PREFIX/bin` without `sudo`.
+- Episodes open in the **mpv-android** app (or **VLC for Android**, chosen in the settings).
+  mpv-android needs `include="/storage/emulated/0/mpv/mpv.config.mp4"` in its `mpv.conf`;
+  `anime --check` tells you if it's missing.
+- `anime --web` opens the browser on your phone (`termux-open-url`) and keeps Termux
+  awake while the server runs. Playing in the phone's browser needs no player app at all.
 
 ## Usage
 
