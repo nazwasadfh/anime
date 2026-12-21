@@ -208,7 +208,11 @@ def anilist(query, variables=None, ttl=900):
     except urllib.error.HTTPError as e:
         if e.code == 429:
             raise ApiError("AniList rate limit reached, try again in a minute", 503)
-        raise ApiError(f"AniList error: HTTP {e.code}")
+        try:
+            msg = json.load(e)["errors"][0]["message"]
+        except (ValueError, KeyError, IndexError, TypeError):
+            msg = f"HTTP {e.code}"
+        raise ApiError(f"AniList: {msg}", 404 if e.code == 404 else 502)
     except (urllib.error.URLError, OSError, ValueError) as e:
         raise ApiError(f"AniList is not reachable: {e}")
     if data.get("errors") and not data.get("data"):
