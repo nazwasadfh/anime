@@ -1,25 +1,26 @@
 #!/bin/sh
-# ani-subdub installer
+# anime installer
 #
 #   curl -fsSL https://raw.githubusercontent.com/nazwasadfh/anime/main/install.sh | sh
 #
 # 1. requires ani-cli to be installed
-# 2. updates ani-cli (sudo ani-cli -U)
-# 3. installs ani-subdub to $BIN_DIR (default /usr/local/bin)
-# 4. creates the `anime` shortcut next to it
+# 2. updates ani-cli (ani-cli -U, with sudo when needed)
+# 3. installs `anime` to $BIN_DIR (default /usr/local/bin) and the web
+#    browser files to $SHARE_DIR (default /usr/local/share/anime)
 #
 # Options (after `sh -s --`):
-#   --uninstall              remove ani-subdub and the shortcut
-#   --skip-ani-cli-update    do not run `sudo ani-cli -U`
+#   --uninstall              remove anime (settings and history are kept)
+#   --skip-ani-cli-update    do not update ani-cli
+#   --local                  install from the folder this script is in (a git checkout)
 #
 # SPDX-License-Identifier: GPL-3.0-or-later
 
 set -u
 
 repo="nazwasadfh/anime"
-raw="${ANI_SUBDUB_RAW:-https://raw.githubusercontent.com/$repo/main}"
+branch="${ANIME_BRANCH:-main}"
 bin_dir="${BIN_DIR:-/usr/local/bin}"
-link_name="anime"
+share_dir="${SHARE_DIR:-$(dirname "$bin_dir")/share/anime}"
 
 die() {
     printf "\033[1;31mError: %s\033[0m\n" "$*" >&2
@@ -28,17 +29,7 @@ die() {
 info() { printf "\033[1;34m==> %s\033[0m\n" "$*"; }
 warn() { printf "\033[1;33mWarning: %s\033[0m\n" "$*" >&2; }
 
-# always sudo (unless already root): used for `sudo ani-cli -U`
-as_root() {
-    if [ "$(id -u)" -eq 0 ]; then
-        "$@"
-    else
-        command -v sudo >/dev/null || { printf "sudo is missing, cannot run: %s\n" "$*" >&2; return 1; }
-        sudo "$@"
-    fi
-}
-
-# run with sudo only when the target directory is not writable
+# run with sudo only when the directory $1 is not writable
 as_owner() {
     _dir="$1" && shift
     if [ -w "$_dir" ]; then
@@ -49,20 +40,45 @@ as_owner() {
     fi
 }
 
+# nearest existing parent of a path
+existing_parent() {
+    _p="$1"
+    while [ ! -d "$_p" ]; do _p="$(dirname "$_p")"; done
+    printf "%s" "$_p"
+}
+
+is_ours() { [ -f "$1" ] && grep -q '^repo="nazwasadfh/anime"$' "$1"; }
+
+# the old ani-subdub tool and its `anime` link
+remove_legacy() {
+    if [ -L "$bin_dir/anime" ] && [ "$(readlink "$bin_dir/anime")" = "ani-subdub" ]; then
+        as_owner "$bin_dir" rm -f "$bin_dir/anime"
+    fi
+    if [ -f "$bin_dir/ani-subdub" ] && grep -q 'ani-subdub' "$bin_dir/ani-subdub"; then
+        info "Removing the old ani-subdub"
+        as_owner "$bin_dir" rm -f "$bin_dir/ani-subdub"
+    fi
+}
+
 uninstall() {
-    info "Removing ani-subdub from $bin_dir"
-    [ -L "$bin_dir/$link_name" ] && [ "$(readlink "$bin_dir/$link_name")" = "ani-subdub" ] &&
-        as_owner "$bin_dir" rm -f "$bin_dir/$link_name"
-    as_owner "$bin_dir" rm -f "$bin_dir/ani-subdub"
-    info "Done. ani-cli was left untouched."
+    info "Removing anime from $bin_dir and $share_dir"
+    if is_ours "$bin_dir/anime"; then
+        as_owner "$bin_dir" rm -f "$bin_dir/anime"
+    elif [ -e "$bin_dir/anime" ]; then
+        warn "$bin_dir/anime is not this tool, left in place"
+    fi
+    [ -d "$share_dir" ] && [ -f "$share_dir/web/server.py" ] && as_owner "$(dirname "$share_dir")" rm -rf "$share_dir"
+    remove_legacy
+    info "Done. ani-cli, your settings (~/.config/anime) and history were left untouched."
     exit 0
 }
 
-update_ani_cli=1
+update_ani_cli=1 local_src=""
 for _arg in "$@"; do
     case "$_arg" in
         --uninstall) uninstall ;;
         --skip-ani-cli-update) update_ani_cli=0 ;;
+        --local) local_src="$(cd "$(dirname "$0")" && pwd -P)" ;;
         *) die "unknown option: $_arg" ;;
     esac
 done
@@ -73,59 +89,69 @@ ani_cli="${ANI_CLI_PATH:-$(command -v ani-cli || true)}"
     die "ani-cli is not installed. Install it first: https://github.com/pystardust/ani-cli#install"
 
 command -v curl >/dev/null || die "curl is required"
-for _dep in mpv fzf; do
-    command -v "$_dep" >/dev/null || warn "$_dep not found; ani-subdub needs it to play (fzf can be replaced by rofi/dmenu)"
+command -v tar >/dev/null || die "tar is required"
+for _dep in mpv fzf python3; do
+    command -v "$_dep" >/dev/null && continue
+    case "$_dep" in
+        mpv) warn "mpv not found: needed to play in a player (vlc and iina work too)" ;;
+        fzf) warn "fzf not found: the terminal menus need it (or rofi/dmenu)" ;;
+        python3) warn "python3 not found: the web browser (anime --web) needs it" ;;
+    esac
 done
 
 # 2. update ani-cli
 if [ "$update_ani_cli" = 1 ]; then
     info "Updating ani-cli ($ani_cli)"
     command -v patch >/dev/null || warn "'patch' is missing, ani-cli -U will fail"
-    as_root "$ani_cli" -U || warn "ani-cli update failed; continuing with the installed version"
+    as_owner "$(dirname "$ani_cli")" "$ani_cli" -U || warn "ani-cli update failed; continuing with the installed version"
 else
     info "Skipping the ani-cli update"
 fi
 
-# 3. install ani-subdub
-tmp="$(mktemp)" || die "mktemp failed"
-trap 'rm -f "$tmp"' EXIT
+# 3. get the files
+tmp="$(mktemp -d)" || die "mktemp failed"
+trap 'rm -rf "$tmp"' EXIT
 trap 'exit 130' INT HUP TERM
-info "Downloading ani-subdub from GitHub"
-# cache-buster: raw.githubusercontent.com may serve a copy a few minutes old
-curl -fsSL -H 'Cache-Control: no-cache' "$raw/ani-subdub?$(date +%s)" -o "$tmp" || die "could not download $raw/ani-subdub"
-head -n 1 "$tmp" | grep -q '^#!/bin/sh' && grep -q '^version_number=' "$tmp" ||
-    die "the downloaded file is not ani-subdub"
-new_version="$(sed -nE 's/^version_number="([^"]+)"$/\1/p' "$tmp")"
-
-if [ ! -d "$bin_dir" ]; then
-    # sudo only if the nearest existing parent is not writable (else e.g. a
-    # missing ~/.local would make ~/.local/bin owned by root)
-    _parent="$(dirname "$bin_dir")"
-    while [ ! -d "$_parent" ]; do _parent="$(dirname "$_parent")"; done
-    as_owner "$_parent" mkdir -p "$bin_dir"
-fi
-info "Installing ani-subdub $new_version to $bin_dir/ani-subdub"
-as_owner "$bin_dir" install -m 755 "$tmp" "$bin_dir/ani-subdub" || die "could not write $bin_dir/ani-subdub"
-
-# 4. `anime` shortcut, without overwriting someone else's program
-if [ -e "$bin_dir/$link_name" ] && ! { [ -L "$bin_dir/$link_name" ] && [ "$(readlink "$bin_dir/$link_name")" = "ani-subdub" ]; }; then
-    warn "$bin_dir/$link_name already exists and is not ani-subdub; shortcut not created"
+if [ -n "$local_src" ]; then
+    src="$local_src"
+    info "Installing from $src"
 else
-    as_owner "$bin_dir" ln -sf ani-subdub "$bin_dir/$link_name"
-    _other="$(command -v "$link_name" 2>/dev/null || true)"
-    [ -n "$_other" ] && [ "$_other" != "$bin_dir/$link_name" ] &&
-        warn "'$link_name' resolves to $_other first in your PATH; use ani-subdub or fix PATH"
-    info "Shortcut: $link_name -> ani-subdub"
+    info "Downloading anime ($repo, $branch)"
+    curl -fsSL "https://codeload.github.com/$repo/tar.gz/refs/heads/$branch" | tar xz -C "$tmp" ||
+        die "could not download https://github.com/$repo"
+    src="$(find "$tmp" -mindepth 1 -maxdepth 1 -type d | head -n 1)"
 fi
+[ -f "$src/anime" ] && [ -f "$src/web/server.py" ] && is_ours "$src/anime" ||
+    die "the downloaded files are not anime"
+new_version="$(sed -nE 's/^version_number="([^"]+)"$/\1/p' "$src/anime")"
 
+# 4. install
+for _d in "$bin_dir" "$share_dir"; do
+    [ -d "$_d" ] || as_owner "$(existing_parent "$_d")" mkdir -p "$_d" || die "could not create $_d"
+done
+if [ -e "$bin_dir/anime" ] && ! is_ours "$bin_dir/anime" &&
+    ! { [ -L "$bin_dir/anime" ] && [ "$(readlink "$bin_dir/anime")" = "ani-subdub" ]; }; then
+    die "$bin_dir/anime already exists and is not this tool. Set BIN_DIR to install elsewhere."
+fi
+remove_legacy
+info "Installing anime $new_version to $bin_dir/anime"
+as_owner "$bin_dir" install -m 755 "$src/anime" "$bin_dir/anime" || die "could not write $bin_dir/anime"
+info "Installing the web browser to $share_dir/web"
+as_owner "$share_dir" rm -rf "$share_dir/web"
+as_owner "$share_dir" cp -R "$src/web" "$share_dir/web" || die "could not write $share_dir/web"
+as_owner "$share_dir" chmod -R a+rX "$share_dir/web"
+
+_other="$(command -v anime 2>/dev/null || true)"
+[ -n "$_other" ] && [ "$_other" != "$bin_dir/anime" ] &&
+    warn "'anime' resolves to $_other first in your PATH"
 case ":$PATH:" in
     *":$bin_dir:"*) ;;
     *) warn "$bin_dir is not in your PATH" ;;
 esac
 
-# final compatibility check
-ANI_CLI_PATH="$ani_cli" "$bin_dir/ani-subdub" --check || {
-    warn "ani-subdub is installed, but it does not support this ani-cli version yet. Run 'ani-subdub -U' later."
+# the menus work with any ani-cli; the web browser needs a compatible one
+ANI_CLI_PATH="$ani_cli" ANIME_WEB_DIR="$share_dir/web" "$bin_dir/anime" --check || {
+    warn "anime is installed, but its web browser does not support this ani-cli version yet. Run 'anime -U' later."
     exit 0
 }
-info "Ready. Try: $link_name frieren"
+info "Ready. Try: anime   (menu)   or   anime --web   (browser)"

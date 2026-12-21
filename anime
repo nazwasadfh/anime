@@ -1,0 +1,579 @@
+#!/bin/sh
+# anime: an easier front end for ani-cli, with a Jellyfin-like web browser
+# that runs on localhost.
+#
+# Plain menus and settings are handled here; searching, playing and
+# downloading are done by the installed ani-cli. The web browser (anime --web)
+# loads ani-cli's own scraping and playing functions at runtime, so fixes to
+# ani-cli reach it when ani-cli is updated.
+#
+# This program is free software: you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation, either version 3 of the License, or
+# (at your option) any later version.
+#
+# This program is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+# GNU General Public License for more details.
+#
+# You should have received a copy of the GNU General Public License
+# along with this program. If not, see <https://www.gnu.org/licenses/>.
+#
+# Parts adapted from ani-cli (https://github.com/pystardust/ani-cli), GPL-3.0.
+
+# shellcheck disable=SC2034,SC2154 # variables used by the functions loaded from ani-cli
+version_number="1.0.0"
+repo="nazwasadfh/anime"
+repo_raw="${ANIME_RAW:-https://raw.githubusercontent.com/$repo/main}"
+
+die() {
+    printf "\33[2K\r\033[1;31m%s\033[0m\n" "$*" >&2
+    exit 1
+}
+warn() { printf "\33[2K\r\033[1;33m%s\033[0m\n" "$*" >&2; }
+msg() { printf "\33[2K\r\033[1;34m%s\033[0m\n" "$*" >&2; }
+
+# absolute path of this script, following symlinks (the `anime` link, etc.)
+self_path() {
+    _p="$0"
+    case "$_p" in */*) ;; *) _p="$(command -v "$_p")" ;; esac
+    while [ -L "$_p" ]; do
+        _l="$(readlink "$_p")"
+        case "$_l" in /*) _p="$_l" ;; *) _p="$(dirname "$_p")/$_l" ;; esac
+    done
+    printf "%s/%s" "$(cd "$(dirname "$_p")" && pwd -P)" "$(basename "$_p")"
+}
+self="$(self_path)"
+self_dir="${self%/*}"
+
+ani_cli="${ANI_CLI_PATH:-$(command -v ani-cli 2>/dev/null)}"
+need_ani_cli() {
+    [ -n "$ani_cli" ] && [ -r "$ani_cli" ] ||
+        die "ani-cli not found. Install it (https://github.com/pystardust/ani-cli#install) or set ANI_CLI_PATH."
+}
+ani_cli_version() { [ -r "$ani_cli" ] && sed -nE 's/^version_number="([^"]+)"$/\1/p' "$ani_cli"; }
+
+hist_dir="${ANI_CLI_HIST_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/ani-cli}"
+histfile="$hist_dir/ani-hsts"
+
+# --- settings ---------------------------------------------------------------
+#
+# ~/.config/anime/config holds key=value lines. They become ani-cli's
+# ANI_CLI_* variables; a variable already set in the environment wins.
+
+config_dir="${XDG_CONFIG_HOME:-$HOME/.config}/anime"
+config_file="$config_dir/config"
+config_keys="mode quality player skip menu download_dir port host open"
+cfg_mode=sub cfg_quality=best cfg_player=auto cfg_skip=0 cfg_menu=fzf
+cfg_download_dir="" cfg_port=8686 cfg_host=127.0.0.1 cfg_open=1
+
+load_config() {
+    [ -f "$config_file" ] || return 0
+    while IFS= read -r _line || [ -n "$_line" ]; do
+        case "$_line" in '' | '#'*) continue ;; esac
+        _k="${_line%%=*}" _v="${_line#*=}"
+        case "$_k" in *[!a-z_]* | '') continue ;; esac
+        case " $config_keys " in *" $_k "*) eval "cfg_$_k=\$_v" ;; esac
+    done <"$config_file"
+}
+
+save_config() {
+    mkdir -p "$config_dir" || die "Cannot create $config_dir"
+    {
+        printf "# anime settings: edit here or with \`anime --settings\`\n"
+        for _k in $config_keys; do
+            eval "_v=\$cfg_$_k"
+            printf "%s=%s\n" "$_k" "$_v"
+        done
+    } >"$config_file.new" && mv -f "$config_file.new" "$config_file"
+}
+
+# what the user's environment set, before the settings are applied
+env_mode="${ANI_CLI_MODE:-}" env_quality="${ANI_CLI_QUALITY:-}" env_player="${ANI_CLI_PLAYER:-}"
+env_skip="${ANI_CLI_SKIP_INTRO:-}" env_menu="${ANI_CLI_MENU:-}" env_dl="${ANI_CLI_DOWNLOAD_DIR:-}"
+
+apply_env() {
+    ANI_CLI_MODE="${env_mode:-$cfg_mode}"
+    ANI_CLI_QUALITY="${env_quality:-$cfg_quality}"
+    ANI_CLI_SKIP_INTRO="${env_skip:-$cfg_skip}"
+    ANI_CLI_MENU="${env_menu:-$cfg_menu}"
+    export ANI_CLI_MODE ANI_CLI_QUALITY ANI_CLI_SKIP_INTRO ANI_CLI_MENU
+    unset ANI_CLI_PLAYER ANI_CLI_DOWNLOAD_DIR
+    _pl="${env_player:-$cfg_player}"
+    [ -n "$_pl" ] && [ "$_pl" != auto ] && ANI_CLI_PLAYER="$_pl" && export ANI_CLI_PLAYER
+    _dl="${env_dl:-$cfg_download_dir}"
+    [ -n "$_dl" ] && ANI_CLI_DOWNLOAD_DIR="$_dl" && export ANI_CLI_DOWNLOAD_DIR
+    return 0
+}
+
+run_ani() {
+    need_ani_cli
+    apply_env
+    "$ani_cli" "$@"
+}
+
+# --- menus ------------------------------------------------------------------
+
+menu="${env_menu:-}"
+set_menu() {
+    menu="${env_menu:-$cfg_menu}"
+    if [ ! -t 0 ]; then
+        command -v dmenu >/dev/null && menu=dmenu
+        command -v rofi >/dev/null && menu=rofi
+    fi
+    command -v "$menu" >/dev/null || die "$menu not found. Install fzf, or choose rofi/dmenu in the settings."
+}
+
+# $1 prompt, $2 header (fzf only); the choices come on stdin
+pick() {
+    case "$menu" in
+        rofi) rofi -dmenu -i -p "$1" ;;
+        dmenu) dmenu -i -l 20 -p "$1" ;;
+        *) fzf --reverse --cycle --no-multi --height=70% --border=rounded --info=hidden \
+            --prompt="$1 " ${2:+--header="$2"} ;;
+    esac
+}
+
+# $1 prompt, $2 default: prints the answer
+ask() {
+    case "$menu" in
+        rofi | dmenu) printf "%s" "$2" | pick "$1" ;;
+        *)
+            printf "\033[1;36m%s\033[0m " "$1" >/dev/tty
+            [ -n "$2" ] && printf "[%s] " "$2" >/dev/tty
+            IFS= read -r _a </dev/tty || return 1
+            printf "%s" "${_a:-$2}"
+            ;;
+    esac
+}
+
+onoff() { [ "$1" = 1 ] && printf on || printf off; }
+
+pause() {
+    [ "$menu" = fzf ] || return 0
+    printf "\033[2mPress enter to go back to the menu\033[0m" >/dev/tty
+    read -r _ </dev/tty
+}
+
+# history lines: "<episode> TAB al:<anilist id> TAB <title>"
+history_lines() {
+    [ -s "$histfile" ] || return 1
+    # newest last in the file: show newest first
+    sed '1!G;h;$!d' "$histfile" | awk -F '\t' 'NF >= 3 { printf "%s\t%s\t%s\n", $1, $2, $3 }'
+}
+
+history_menu() {
+    _hl="$(history_lines)" || {
+        warn "Your history is empty"
+        pause
+        return 0
+    }
+    _c="$(printf "%s\n" "$_hl" | awk -F '\t' '{ printf "%d  %s  (episode %s)\n", NR, $3, $1 }' |
+        pick "History>" "Watched series, newest first")" || return 0
+    _n="${_c%% *}"
+    _line="$(printf "%s\n" "$_hl" | sed -n "${_n}p")"
+    [ -n "$_line" ] || return 0
+    _ep="$(printf "%s" "$_line" | cut -f 1)"
+    _al="$(printf "%s" "$_line" | cut -f 2)" && _al="${_al#al:}" && _al="${_al%%:*}"
+    _title="$(printf "%s" "$_line" | cut -f 3)"
+    _a="$(printf "%s\n" "Next episode" "Replay episode $_ep" "Choose an episode" "Remove from history" "Back" |
+        pick "$_title>")" || return 0
+    case "$_a" in
+        Next*)
+            _next="$("$self" --api next "$_al" "$_ep" "$_title" 2>/dev/null)"
+            if [ -n "$_next" ]; then
+                ANI_CLI_EXACT=1 run_ani -S 1 -e "$_next" "$_title"
+            else
+                warn "No episode after $_ep found (not released yet?)"
+                pause
+            fi
+            ;;
+        Replay*) ANI_CLI_EXACT=1 run_ani -S 1 -e "$_ep" "$_title" ;;
+        Choose*) ANI_CLI_EXACT=1 run_ani -S 1 "$_title" ;;
+        Remove*)
+            awk -F '\t' -v al="$_al" '{ i = $2; sub(/^al:/, "", i); sub(/:.*/, "", i); if (i != al) print }' \
+                "$histfile" >"$histfile.new" && mv -f "$histfile.new" "$histfile"
+            msg "Removed $_title from history"
+            ;;
+    esac
+}
+
+download_menu() {
+    _q="$(ask "Search anime to download:")" && [ -n "$_q" ] || return 0
+    _e="$(ask "Episodes (e.g. 5, 1-12, \"1 3 5\", -1 for the latest):")" && [ -n "$_e" ] || return 0
+    _d="$(ask "Save to folder:" "${cfg_download_dir:-$PWD}")" || return 0
+    _old_dl="$env_dl"
+    [ -n "$_d" ] && mkdir -p "$_d" && env_dl="$_d"
+    run_ani -d -e "$_e" "$_q"
+    env_dl="$_old_dl"
+    pause
+}
+
+settings_menu() {
+    while :; do
+        _c="$(printf "%s\n" \
+            "Language:          $cfg_mode (sub = Japanese audio + subtitles, dub = English audio)" \
+            "Quality:           $cfg_quality" \
+            "Player:            $cfg_player" \
+            "Skip intro:        $(onoff "$cfg_skip") (needs ani-skip)" \
+            "Menu program:      $cfg_menu" \
+            "Download folder:   ${cfg_download_dir:-the current folder}" \
+            "Web browser port:  $cfg_port" \
+            "Web browser access: $([ "$cfg_host" = 127.0.0.1 ] && echo "this computer only" || echo "devices on your network ($cfg_host)")" \
+            "Open the web browser automatically: $(onoff "$cfg_open")" \
+            "Back" | pick "Settings>" "Saved in $config_file")" || return 0
+        case "$_c" in
+            Language*) [ "$cfg_mode" = sub ] && cfg_mode=dub || cfg_mode=sub ;;
+            Quality*) _v="$(printf "%s\n" best 1080 720 480 360 worst | pick "Quality>")" && cfg_quality="$_v" ;;
+            Player*)
+                _v="$(printf "%s\n" "auto (as ani-cli picks)" mpv vlc iina syncplay | pick "Player>")" &&
+                    cfg_player="${_v%% *}"
+                ;;
+            Skip*)
+                [ "$cfg_skip" = 1 ] && cfg_skip=0 || cfg_skip=1
+                [ "$cfg_skip" = 1 ] && ! command -v ani-skip >/dev/null &&
+                    warn "ani-skip is not installed: https://github.com/synacktraa/ani-skip"
+                ;;
+            "Menu program"*) _v="$(printf "%s\n" fzf rofi dmenu | pick "Menu>")" && cfg_menu="$_v" && set_menu ;;
+            Download*) _v="$(ask "Download folder (empty = current folder):" "$cfg_download_dir")" && cfg_download_dir="$_v" ;;
+            *port*)
+                _v="$(ask "Port:" "$cfg_port")" || continue
+                case "$_v" in '' | *[!0-9]*) warn "Not a port number: $_v" ;; *) cfg_port="$_v" ;; esac
+                ;;
+            *access*)
+                _v="$(printf "%s\n" "127.0.0.1  this computer only" "0.0.0.0  other devices on your network too (TV, phone)" |
+                    pick "Access>")" && cfg_host="${_v%% *}"
+                ;;
+            Open*) [ "$cfg_open" = 1 ] && cfg_open=0 || cfg_open=1 ;;
+            *) return 0 ;;
+        esac
+        save_config
+    done
+}
+
+main_menu() {
+    while :; do
+        _hn=0
+        [ -s "$histfile" ] && _hn="$(wc -l <"$histfile" | tr -d ' ')"
+        _c="$(printf "%s\n" \
+            "Search and watch" \
+            "Continue watching ($_hn in history)" \
+            "History" \
+            "Open the web browser (localhost:$cfg_port)" \
+            "Download episodes" \
+            "Next episode countdown" \
+            "Settings" \
+            "Update anime and ani-cli" \
+            "Quit" |
+            pick "anime>" "anime $version_number · ani-cli $(ani_cli_version) · $cfg_mode · $cfg_quality")" || exit 0
+        case "$_c" in
+            Search*) _q="$(ask "Search anime:")" && [ -n "$_q" ] && run_ani "$_q" ;;
+            Continue*) run_ani -c ;;
+            History) history_menu ;;
+            *web*) start_web ;;
+            Download*) download_menu ;;
+            Next*)
+                _q="$(ask "Countdown for anime:")" && [ -n "$_q" ] && run_ani -N "$_q"
+                pause
+                ;;
+            Settings) settings_menu ;;
+            Update*)
+                update_all
+                pause
+                ;;
+            *) exit 0 ;;
+        esac
+    done
+}
+
+# --- ani-cli internals (used by the web browser) ----------------------------
+
+# ani-cli's internals are not a stable interface. Each entry is
+# "<what it is>@@<exact text expected in ani-cli>".
+compat_signatures='
+section start "# UI"@@# UI
+section end "# MAIN"@@# MAIN
+dep_ch_failover()@@dep_ch_failover() {
+miruro_search()@@miruro_search() {
+miruro_episodes()@@miruro_episodes() {
+miruro_media()@@miruro_media() {
+select_quality()@@select_quality() {
+play_episode()@@play_episode() {
+update_history()@@update_history() {
+search result line: <anilist>:<id>:<mal> TAB <title>@@s/^(.*)\n.*anilist:\["([^"]+)"\].*\n(.*)$/\2:\1\t\3/p
+miruro_base=@@miruro_base="
+agent=@@agent="
+'
+
+check_compat() {
+    need_ani_cli
+    _problems=""
+    _ifs="$IFS"
+    IFS='
+'
+    set -f
+    for _sig in $compat_signatures; do
+        _what="${_sig%%@@*}" _text="${_sig#*@@}"
+        case "$_text" in
+            "# "*) grep -qxF "$_text" "$ani_cli" ;;
+            *) sed 's/^[[:space:]]*//' "$ani_cli" | grep -qF "$_text" ;;
+        esac || _problems="${_problems}  - $_what
+"
+    done
+    set +f
+    IFS="$_ifs"
+    [ -z "$_problems" ] && return 0
+    printf "\033[1;31mThe installed ani-cli (%s, %s) is not compatible with the anime web browser %s.\033[0m\n" \
+        "$(ani_cli_version)" "$ani_cli" "$version_number" >&2
+    printf "What no longer matches:\n%s\nThe menus still work. Run \`anime -U\` later, or report it: https://github.com/%s/issues\n" \
+        "$_problems" "$repo" >&2
+    return 2
+}
+
+load_ani_funcs() {
+    # everything from "# UI" up to "# MAIN" is function definitions only
+    eval "$(sed -n '/^# UI$/,/^# MAIN$/p' "$ani_cli")"
+    miruro_base="$(sed -nE 's/^miruro_base="([^"]+)"$/\1/p' "$ani_cli")"
+    agent="$(sed -nE 's/^agent="([^"]+)"$/\1/p' "$ani_cli")"
+    curl_exe=$(dep_ch_failover "curl_firefox135,curl_chrome136,curl_chrome116,curl_ff117,curl") || die "Program curl not found"
+    # ani-cli prints progress to stdout: keep stdout for results
+    info() { printf "%s\n" "$*" >&2; }
+    [ -d "$hist_dir" ] || mkdir -p "$hist_dir"
+    [ -f "$histfile" ] || : >"$histfile"
+}
+
+detect_player() {
+    _pl="${env_player:-$cfg_player}"
+    [ -n "$_pl" ] && [ "$_pl" != auto ] && printf "%s" "$_pl" && return 0
+    case "$(uname -a | cut -d " " -f 1,3-)" in
+        *Darwin*) dep_ch_failover "iina,/Applications/IINA.app/Contents/MacOS/iina-cli,mpv,vlc" ;;
+        *ndroid*) printf android_mpv ;;
+        *MINGW* | *WSL2*) printf mpv.exe ;;
+        *) dep_ch_failover "mpv,$HOME/.local/share/flatpak/app/io.mpv.Mpv/,/var/lib/flatpak/app/io.mpv.Mpv/,vlc" ;;
+    esac
+}
+
+# anime id of an AniList id: search the titles ($2...) until a result has it
+resolve_id() {
+    _al="$1" && shift
+    for _t in "$@"; do
+        [ -n "$_t" ] || continue
+        _r="$(miruro_search "$(printf "%s" "$_t" | sed 's| |+|g')" | grep -m 1 "^$_al:" | cut -f 1)"
+        [ -n "$_r" ] && printf "%s\n" "$_r" && return 0
+    done
+    return 1
+}
+
+# hidden interface for the web server: anime --api <command> [args]
+api() {
+    check_compat || exit 2
+    load_ani_funcs
+    _cmd="$1"
+    shift
+    case "$_cmd" in
+        agent) printf "%s\n" "$agent" ;;
+        histfile) printf "%s\n" "$histfile" ;;
+        search) miruro_search "$(printf "%s" "$1" | sed 's| |+|g')" ;;
+        resolve) resolve_id "$@" ;;
+        episodes) miruro_episodes "$1" ;;
+        next) # <anilist id> <episode> <title>: the episode after it
+            _id="$(resolve_id "$1" "$3")" || exit 1
+            _rx="$(printf "%s" "$2" | sed 's|[.]|\\.|g')"
+            miruro_episodes "$_id" | sed -n "/^$_rx$/{n;p;}"
+            ;;
+        links) # <anime id> <episode> <sub|dub>
+            anime_id="$1"
+            miruro_media "$2" "${3:-sub}" || die "No sources found for ${3:-sub}"
+            printf "%s\n" "$links"
+            ;;
+        play) # <anime id> <title> <episode> [mode] [quality]
+            anime_id="$1" anime_title="$2" ep_no="$3"
+            mode="${4:-${env_mode:-$cfg_mode}}" quality="${5:-${env_quality:-$cfg_quality}}"
+            ep_list="$ep_no" log_episode=0 no_detach=0 exit_after_play=0 menu_program=fzf video_link=""
+            skip_intro="${env_skip:-$cfg_skip}"
+            [ "$skip_intro" = 1 ] && ! command -v ani-skip >/dev/null && skip_intro=0
+            player_extra_flags="${ANI_CLI_PLAYER_FLAGS:-}"
+            player_function="$(detect_player)" || die "No player found. Install mpv or vlc."
+            play_episode
+            return 0
+            ;;
+        history-add) # <anime id> <title> <episode>
+            anime_id="$1" anime_title="$2" ep_no="$3"
+            update_history
+            ;;
+        *) die "unknown api command: $_cmd" ;;
+    esac
+}
+
+# --- web browser ------------------------------------------------------------
+
+web_dir() {
+    for _d in "${ANIME_WEB_DIR:-}" "$self_dir/web" "$self_dir/../share/anime/web"; do
+        [ -n "$_d" ] && [ -f "$_d/server.py" ] && (cd "$_d" && pwd -P) && return 0
+    done
+    return 1
+}
+
+start_web() {
+    command -v python3 >/dev/null || die "The web browser needs python3."
+    _wd="$(web_dir)" || die "Web files not found. Reinstall anime, or set ANIME_WEB_DIR."
+    check_compat || { pause; return 0; }
+    _open=""
+    [ "${web_open:-$cfg_open}" = 1 ] && _open=--open
+    # ctrl+c stops the server and comes back here
+    trap ':' INT
+    python3 "$_wd/server.py" --anime "$self" --host "${web_host:-$cfg_host}" --port "${web_port:-$cfg_port}" $_open
+    trap - INT
+}
+
+# --- update -----------------------------------------------------------------
+
+# runs a command, with sudo when the directory $1 is not writable
+as_owner() {
+    _dir="$1" && shift
+    if [ -w "$_dir" ]; then
+        "$@"
+    elif command -v sudo >/dev/null; then
+        sudo "$@"
+    else
+        warn "$_dir is not writable and sudo is missing"
+        return 1
+    fi
+}
+
+update_all() {
+    if [ -n "$ani_cli" ] && [ -r "$ani_cli" ]; then
+        msg "Updating ani-cli..."
+        as_owner "$(dirname "$ani_cli")" "$ani_cli" -U || warn "ani-cli update failed, continuing"
+    else
+        warn "ani-cli not found, skipping its update"
+    fi
+    msg "Updating anime..."
+    _tmp="$(mktemp)" || die "mktemp failed"
+    curl -fsSL -H 'Cache-Control: no-cache' "$repo_raw/install.sh?$(date +%s)" -o "$_tmp" ||
+        { rm -f "$_tmp" && die "Could not download $repo_raw/install.sh"; }
+    _share="$(cd "$self_dir/../share" 2>/dev/null && pwd -P)"
+    BIN_DIR="$self_dir" SHARE_DIR="${_share:-$self_dir/../share}/anime" sh "$_tmp" --skip-ani-cli-update
+    _rc=$?
+    rm -f "$_tmp"
+    return $_rc
+}
+
+# --- help -------------------------------------------------------------------
+
+help_info() {
+    printf "
+    Usage:
+      %s                      menu
+      %s [options] [query]    search and watch, like ani-cli
+      %s --web                web browser on localhost
+
+    Options of anime:
+      -w, --web               Start the web browser (localhost:%s)
+          --port <n>          Port of the web browser
+          --host <address>    0.0.0.0 to reach it from other devices
+          --no-open           Do not open a browser tab
+      -m, --menu              Show the menu
+          --settings          Change the settings
+      -H, --history           Watched series
+          --sub | --dub       Language for this run
+      -U, --update            Update anime and ani-cli
+          --check             Check that the web browser works with this ani-cli
+      -V, --version
+      -h, --help              This help
+          --ani-help          Help of ani-cli
+
+    Any other option is passed to ani-cli, for example:
+      -c (continue), -d (download), -e <episodes>, -q <quality>, -S <n>,
+      -v (vlc), -s (syncplay), --skip, -N (countdown)
+
+    Settings: %s
+
+    Examples:
+      %s frieren -e 1
+      %s --dub -q 720 blue lock -e 5-6
+      %s --web --host 0.0.0.0
+    \n" "${0##*/}" "${0##*/}" "${0##*/}" "$cfg_port" "$config_file" "${0##*/}" "${0##*/}" "${0##*/}"
+    exit 0
+}
+
+# --- main -------------------------------------------------------------------
+
+load_config
+
+if [ "${1:-}" = "--api" ]; then
+    shift
+    api "$@"
+    exit $?
+fi
+
+action="" web_port="" web_host="" web_open="" _want=""
+set_args=0
+for _arg in "$@"; do
+    # rebuild "$@" without the options handled here
+    [ "$set_args" = 0 ] && set -- && set_args=1
+    if [ -n "$_want" ]; then
+        case "$_want" in
+            port) web_port="$_arg" ;;
+            host) web_host="$_arg" ;;
+        esac
+        _want=""
+        continue
+    fi
+    case "$_arg" in
+        -w | --web) action=web ;;
+        --port) _want=port ;;
+        --host) _want=host ;;
+        --no-open) web_open=0 ;;
+        -m | --menu) action=menu ;;
+        --settings) action=settings ;;
+        -H | --history) action=history ;;
+        --sub) env_mode=sub ;;
+        --dub) env_mode=dub ;;
+        -U | --update) action=update ;;
+        --check) action=check ;;
+        -V | --version) action=version ;;
+        -h | --help) action=help ;;
+        --ani-help) action=anihelp ;;
+        *) set -- "$@" "$_arg" ;;
+    esac
+done
+[ -n "${_want:-}" ] && die "--$_want needs a value"
+[ "$set_args" = 0 ] && set --
+case "$web_port" in *[!0-9]*) die "Not a port number: $web_port" ;; esac
+
+case "$action" in
+    help) help_info ;;
+    anihelp) run_ani -h ;;
+    version)
+        printf "anime %s (ani-cli %s)\n" "$version_number" "$(ani_cli_version || echo "not found")"
+        exit 0
+        ;;
+    update)
+        update_all
+        exit $?
+        ;;
+    check)
+        check_compat || exit 2
+        _wd="$(web_dir)" || die "Web files not found"
+        command -v python3 >/dev/null || warn "python3 is missing: the web browser needs it"
+        printf "\033[1;32mOK: anime %s works with ani-cli %s (%s), web files in %s\033[0m\n" \
+            "$version_number" "$(ani_cli_version)" "$ani_cli" "$_wd"
+        exit 0
+        ;;
+    web)
+        start_web
+        exit 0
+        ;;
+esac
+
+need_ani_cli
+# no query and no option for ani-cli: the menu; else hand over to ani-cli
+[ -z "$action" ] && [ $# -eq 0 ] && [ -t 0 ] && action=menu
+case "$action" in
+    settings) set_menu && settings_menu ;;
+    history) set_menu && history_menu ;;
+    menu) set_menu && main_menu ;;
+    *) run_ani "$@" ;;
+esac
