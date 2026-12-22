@@ -9,7 +9,8 @@ Used by the web server (import) and by the `anime` script:
 
     oa.py search <query>                 slug TAB title TAB type
     oa.py episodes <slug>                number TAB episode id TAB title TAB language
-    oa.py players <slug> <episode id>    player id TAB host TAB audio TAB subs TAB quality TAB group
+    oa.py players <slug> <episode id> [number]
+                                         player id TAB host TAB audio TAB subs TAB quality TAB group
     oa.py stream <slug> <number> [dub|sub] [quality]
                                          url TAB referer TAB user agent TAB label
     oa.py login                          checks the login and password
@@ -36,6 +37,7 @@ BASE = os.environ.get("ANIME_OA_URL") or "https://ogladajanime.pl"
 AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
 STATE_DIR = os.path.join(os.environ.get("XDG_STATE_HOME") or os.path.expanduser("~/.local/state"), "anime")
 COOKIES = os.path.join(STATE_DIR, "oa-cookies.txt")
+DEBUG = bool(os.environ.get("ANIME_OA_DEBUG"))
 CONFIG_FILE = os.path.join(os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config"), "anime", "config")
 
 # hosts yt-dlp handles well, best first; others are tried last
@@ -98,12 +100,18 @@ class Client:
             raise OAError(f"OglądajAnime answered HTTP {e.code}", 502)
         except (urllib.error.URLError, OSError) as e:
             raise OAError(f"OglądajAnime is not reachable: {e}", 502)
+        if DEBUG:
+            sys.stderr.write(f"[oa] {'POST' if body else 'GET'} {path} {dict(data or {}) if 'pass' not in (data or {}) else '(login)'}"
+                             f" -> {r.status} {r.geturl()} {len(text)}b: {text[:300]!r}\n")
         if "/error/" in r.geturl():
             raise OAError("OglądajAnime refused the request (" + r.geturl().split("/error/", 1)[1] + ")", 502)
         return text
 
-    def command(self, action, data, referer="/"):
-        text = self.request("/manager.php?action=" + action, data, referer, ajax=True)
+    def command(self, action, data, referer="/", in_body=False):
+        if in_body:
+            text = self.request("/manager.php", dict(data, action=action), referer, ajax=True)
+        else:
+            text = self.request("/manager.php?action=" + action, data, referer, ajax=True)
         try:
             obj = json.loads(text)
         except ValueError:
@@ -227,23 +235,37 @@ def episodes(slug):
     return eps
 
 
-def players(slug, ep_id):
-    """[{id, host, audio, sub, quality, group}]"""
+def parse_players(data):
+    inner = json.loads(data) if isinstance(data, str) else data
+    return [{"id": str(p["id"]), "host": host_of(p.get("url") or ""), "audio": (p.get("audio") or "").lower(),
+             "sub": (p.get("sub") or "").lower(), "quality": str(p.get("quality") or ""),
+             "group": (p.get("sub_group") or "").strip()} for p in inner["players"]]
+
+
+def episode_path(slug, num):
+    return f"/anime/{urllib.parse.quote(slug)}/{num}" if num is not None else "/anime/" + urllib.parse.quote(slug)
+
+
+def players(slug, ep_id, num=None):
+    """[{id, host, audio, sub, quality, group}]
+
+    The site answers "Odśwież stronę" (refresh the page) unless this session
+    opened the episode's page first, as a browser does before it asks."""
     c = get_client()
     c.ensure_login()
-    for attempt in (0, 1):
-        data = c.command("get_player_list", {"id": ep_id}, "/anime/" + slug)
+    page = episode_path(slug, num)
+    data = None
+    for attempt in range(3):
+        if attempt == 2:
+            c.login()
+        c.request(page)
+        data = c.command("get_player_list", {"id": ep_id}, page, in_body=(attempt == 1))
         try:
-            inner = json.loads(data) if isinstance(data, str) else data
-            return [{"id": str(p["id"]), "host": host_of(p.get("url") or ""), "audio": (p.get("audio") or "").lower(),
-                     "sub": (p.get("sub") or "").lower(), "quality": str(p.get("quality") or ""),
-                     "group": (p.get("sub_group") or "").strip()} for p in inner.get("players", [])]
+            return parse_players(data)
         except (ValueError, TypeError, KeyError, AttributeError):
-            if attempt == 0:
-                c.login()
-                continue
-            raise OAError(f"OglądajAnime: {strip_tags(str(data))[:200] or 'no player list'}", 502)
-    return []
+            continue
+    raise OAError(f"OglądajAnime: {strip_tags(str(data))[:200] or 'no player list'}"
+                  " (run with ANIME_OA_DEBUG=1 to see the answers)", 502)
 
 
 def host_of(url):
@@ -256,10 +278,10 @@ def host_of(url):
     return re.sub(r"^www\.|\..*$", "", u) or "?"
 
 
-def embed(slug, player_id):
+def embed(slug, player_id, num=None):
     c = get_client()
     c.ensure_login()
-    data = c.command("change_player_url", {"id": player_id}, "/anime/" + slug)
+    data = c.command("change_player_url", {"id": player_id}, episode_path(slug, num))
     if not isinstance(data, str) or not data.startswith(("http", "//")):
         raise OAError(f"OglądajAnime gave no player address: {strip_tags(str(data))[:200]}", 502)
     return "https:" + data if data.startswith("//") else data
@@ -343,7 +365,7 @@ def stream(slug, num, lang="dub", quality="best", pick=None, tries=4):
     ep = next((e for e in episodes(slug) if e["num"] == str(num) or float(e["num"]) == float(num)), None)
     if not ep:
         raise OAError(f"Episode {num} is not on OglądajAnime", 404)
-    ranked = rank(players(slug, ep["id"]), lang, quality)
+    ranked = rank(players(slug, ep["id"], ep["num"]), lang, quality)
     if not ranked:
         raise OAError(f"No players for episode {num}", 404)
     order = [pick] if pick is not None else list(range(min(tries, len(ranked))))
@@ -351,7 +373,7 @@ def stream(slug, num, lang="dub", quality="best", pick=None, tries=4):
     for i in order:
         p = ranked[i]
         try:
-            link = extract(embed(slug, p["id"]), quality)
+            link = extract(embed(slug, p["id"], ep["num"]), quality)
             return dict(link, label=label(p)), ranked, i
         except OAError as e:
             errors.append(f"{p['host']}: {e}")
@@ -373,7 +395,7 @@ def main(argv):
             for e in episodes(args[0]):
                 print(f"{e['num']}\t{e['id']}\t{e['title']}\t{e['lang']}")
         elif cmd == "players" and len(args) >= 2:
-            for p in players(args[0], args[1]):
+            for p in players(args[0], args[1], args[2] if len(args) > 2 else None):
                 print("\t".join([p["id"], p["host"], p["audio"], p["sub"], p["quality"], p["group"]]))
         elif cmd == "stream" and len(args) >= 2:
             link, _, _ = stream(args[0], args[1], args[2] if len(args) > 2 else "dub",
