@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Download a whole series (English dub by default) into one zip.
+"""Download a whole series (English dub by default) into one .tar.gz.
 
     pack.py --anime <anime script> --id <anime id> --title <title> --episodes "1 2 3"
             [--mode dub] [--quality 480] [--jobs 3] [--out <folder>]
@@ -8,7 +8,7 @@ Speed and size: the episodes come at a low resolution as they are (no
 re-encoding) when the site has them; when it has only larger ones, each is made smaller
 with ffmpeg after it downloads (the graphics chip on a Mac, x264 at a fast preset
 elsewhere) while the next ones download. Several episodes come at once, each in many parallel
-pieces (yt-dlp); the zip only stores them (video does not compress further).
+pieces (yt-dlp); the archive compresses lightly (video does not compress further).
 """
 
 import argparse
@@ -21,7 +21,7 @@ import tempfile
 import threading
 import urllib.parse
 import urllib.request
-import zipfile
+import tarfile
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
 AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36"
@@ -212,29 +212,39 @@ def main():
     ap.add_argument("--title", required=True)
     ap.add_argument("--episodes", required=True)
     ap.add_argument("--mode", default="dub")
-    ap.add_argument("--quality", type=int, default=480)
+    ap.add_argument("--quality", type=int, default=1080)
     ap.add_argument("--jobs", type=int, default=3)
     ap.add_argument("--out", default=".")
-    ap.add_argument("--keep", action="store_true", help="never re-encode, even when the site has only large files")
+    ap.add_argument("--shrink", action="store_true", help="re-encode episodes larger than --quality")
     a = ap.parse_args()
 
     eps = a.episodes.split()
     title = safe(a.title)
     width = max(2, len(str(len(eps))))
-    zpath = os.path.join(a.out, f"{title} ({'English dub' if a.mode == 'dub' else a.mode}, {a.quality}p).zip")
+    zpath = os.path.join(a.out, f"{title} ({'English dub' if a.mode == 'dub' else a.mode}, {a.quality}p).tar.gz")
     tmp = tempfile.mkdtemp(prefix="anime-pack-", dir=a.out)
     done, failed, total = {}, [], 0
 
     def one(ep):
         name = f"{title} - E{ep.zfill(width) if ep.isdigit() else ep}.mp4"
         dest = os.path.join(tmp, name)
-        link = choose(links(a.anime, a.id, ep, a.mode), a.quality)
-        fetch(link, dest, a.quality)
+        found = links(a.anime, a.id, ep, a.mode)
+        first = choose(found, a.quality)
+        errors = []
+        # the best fit first, then the other servers
+        for link in [first] + [l for l in found if l is not first]:
+            try:
+                fetch(link, dest, a.quality)
+                break
+            except RuntimeError as e:
+                errors.append(f"{link['server']}: {e}")
+        else:
+            raise RuntimeError("; ".join(errors))
         h = probe_height(dest)
         note = ""
         # the site had nothing at the height: make it smaller here (the next episodes
         # keep downloading meanwhile)
-        if h > a.quality + 40 and not a.keep and shutil.which("ffmpeg"):
+        if h > a.quality + 40 and a.shrink and shutil.which("ffmpeg"):
             big = os.path.getsize(dest)
             small = dest + ".small.mp4"
             try:
@@ -246,12 +256,12 @@ def main():
                 os.replace(small, dest)
                 note = f" (the site had {h}p only, {big / 1e6:.0f} MB; made smaller)"
         elif h > a.quality + 40:
-            note = f" (the site had {h}p only)"
+            note = f" ({h}p: the site had no smaller one)"
         return name, dest, note
 
     say(f"Downloading {len(eps)} episodes of {a.title}, {a.mode}, up to {a.quality}p, {a.jobs} at a time")
     try:
-        with ThreadPoolExecutor(max(1, a.jobs)) as ex, zipfile.ZipFile(zpath, "w", zipfile.ZIP_STORED, allowZip64=True) as z:
+        with ThreadPoolExecutor(max(1, a.jobs)) as ex, tarfile.open(zpath, "w:gz", compresslevel=1) as z:
             jobs = {ex.submit(one, ep): ep for ep in eps}
             for j in as_completed(jobs):
                 ep = jobs[j]
@@ -263,8 +273,8 @@ def main():
                     continue
                 size = os.path.getsize(dest)
                 total += size
-                # into the zip right away, so the disk holds each episode once
-                z.write(dest, f"{title}/{name}")
+                # into the archive right away, so the disk holds each episode once
+                z.add(dest, f"{title}/{name}")
                 os.remove(dest)
                 done[ep] = size
                 say(f"  [{len(done) + len(failed)}/{len(eps)}] episode {ep}: {size / 1e6:.0f} MB{note}")

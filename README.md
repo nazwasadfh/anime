@@ -85,7 +85,7 @@ anime frieren -e 1           # like ani-cli: search and play episode 1
 anime --dub -q 720 blue lock # dub, 720p
 anime -c                     # continue (ani-cli -c)
 anime --settings             # change the saved settings
-anime --pack frieren         # the whole series, English dub, in one zip
+anime --pack frieren         # the whole series, English dub, in one .tar.gz
 ```
 
 | Option | Description |
@@ -99,7 +99,7 @@ anime --pack frieren         # the whole series, English dub, in one zip
 | `-H`, `--history` | Watched series: next episode, replay, remove |
 | `--sub`, `--dub` | Japanese audio with English subtitles, or English audio, for this run |
 | `--pl`, `--pl-dub` | Polish subtitles, or Polish dubbing and voice-over (beta), for this run |
-| `-z`, `--pack <query>` | Download a whole series into one zip (see below) |
+| `-z`, `--pack <query>` | Download a whole series into one .tar.gz (see below) |
 | `-U`, `--update` | Update anime and ani-cli |
 | `--check` | Check that the web browser supports the installed ani-cli |
 | `-V`, `--version`, `-h`, `--help`, `--ani-help` | Versions, help, ani-cli's help |
@@ -107,23 +107,21 @@ anime --pack frieren         # the whole series, English dub, in one zip
 Any other option goes to ani-cli: `-e`, `-q`, `-S`, `-d` (download), `-v` (vlc),
 `-s` (syncplay), `--skip`, `-N`, `--rofi`, ...
 
-### A whole series in a zip
+### A whole series in a .tar.gz
 
 ```sh
-anime --pack frieren                 # English dub, 480p, every episode
-anime --pack -q 360 -r 1-12 one piece   # smaller, episodes 1 to 12
+anime --pack frieren                    # English dub, 1080p, every episode
+anime --pack -q 720 -r 1-12 one piece   # 720p where the site has it, episodes 1 to 12
 anime --pack --sub -o ~/Videos frieren  # Japanese audio, into ~/Videos
 ```
 
-The episodes come at 480p (`-q 360` for smaller files) when the site has that size,
-as they are. Some anime are there at 1080p only: each episode is then made smaller with
-ffmpeg right after it downloads, while the next ones keep downloading, to about 100 MB
-for 24 minutes at 480p. That uses the graphics chip on a Mac (well under a minute an
-episode) and x264 at a fast preset elsewhere (a few minutes an episode); `-k` keeps the
-site's files instead. Three episodes download at once (`-j`), each in eight parallel
-pieces when yt-dlp is installed (else ffmpeg). The zip only stores the videos, since
-video does not compress further. An episode that fails is listed at the end; run again
-with `-r` for it. Needs python3 and ffmpeg; yt-dlp makes it faster.
+The episodes come as the site sends them, nothing re-encoded: at the height of `-q`
+(default 1080) or the nearest the site has. `-s` makes episodes that are only there in
+a larger size smaller with ffmpeg (slower). Three episodes download at once (`-j`),
+each in eight parallel pieces when yt-dlp is installed (else ffmpeg), and each goes
+into the archive as it finishes; the archive compresses lightly, since video does not
+compress further. An episode that fails is listed at the end; run again with `-r` for
+it. Needs python3 and yt-dlp or ffmpeg. Unpack with `tar xzf <file>`.
 
 ## Polish (beta)
 
