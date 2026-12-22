@@ -36,6 +36,7 @@ import unicodedata
 import urllib.error
 import urllib.parse
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 
 import hosts
 
@@ -52,7 +53,8 @@ HOSTS = ["cda", "dailymotion", "vk", "sibnet", "rumble", "ok.ru", "voe", "vidara
 # mega cannot be streamed; filemoon asks for a proof-of-work and browser checks
 SKIP = ("mega", "filemoon")
 JUNK = re.compile(r"zwiastun|trailer|teaser|\bamv\b|opening|ending|\bop\b|\bed\b|reakcj|recenzj|podcast|"
-                  r"review|reaction|\bpv\b|promo|shorts|\bost\b|cover|edit\b|fandub|parod|tutorial|piano", re.I)
+                  r"review|reaction|\bpv\b|promo|shorts|\bost\b|cover|edit\b|fandub|parod|tutorial|piano|omówieni|omowieni|"
+                  r"\bminut|gameplay|let.?s play|walkthrough|playthrough|nuzlocke|\bgra\b|\bgry\b|\brecap|streszcz", re.I)
 
 
 class PLError(Exception):
@@ -202,8 +204,8 @@ def docchi_players(show, num):
         host = host_of(url, p.get("player_hosting"))
         if host in SKIP:
             continue
-        out.append({"source": "docchi", "host": host, "group": re.sub(r"\s+", " ", p.get("translator_title") or "").strip(),
-                    "url": url})
+        group = re.sub(r"\s+", " ", p.get("translator_title") or "").strip()
+        out.append({"source": "docchi", "host": host, "group": group, "url": url, "audio": audio_of(group)})
     return out
 
 
@@ -217,32 +219,74 @@ def duration(text):
     return secs
 
 
+# words that may stand between the title and the episode number
+FILLER = {"odcinek", "odc", "ep", "episode", "e", "pl", "polski", "polska", "tv", "napisy", "dubbing", "dub", "lektor",
+          "hd", "fhd", "sd", "sezon", "season", "seria", "cz", "czesc", "anime", "x264", "web", "dl"}
+
+
 def matches(show, title, num, secs):
-    """a search result is this episode: the title, the number, a plausible length"""
+    """a search result is this episode: the title, then only words like "odcinek",
+    "sezon 1" or "PL", then the episode number; and a plausible length"""
     if secs and not 15 * 60 <= secs <= 40 * 60:
         return False
     t = norm(title)
     if not t or JUNK.search(title):
         return False
+    want = int(float(num))
     for name in show.titles:
         n = norm(name)
-        if len(n) >= 3 and n in t:
-            rest = t.replace(n, " ")
-            # "odcinek 5", "ep 05", "- 5", "5 pl": the number on its own, not 15 or 2005
-            if re.search(rf"(?<![0-9]){int(float(num))}(?![0-9])", re.sub(r"\b(19|20)\d\d\b|\b(480|720|1080|2160)p?\b", " ", rest)):
-                return True
+        i = t.find(n)
+        if len(n) < 3 or i < 0:
+            continue
+        words = t[i + len(n):].split()
+        marked = False  # "odcinek", "ep": then an episode title may follow the number
+        for k, word in enumerate(words):
+            m = re.fullmatch(r"s\d+e(\d+)|(ep|e|odc)?(\d+)", word)
+            if m:
+                ep = int(m.group(1) or m.group(3))
+                if ep == want:
+                    # a bare number right after the title: nothing but filler after it ("Dragonball 2 xenoverse")
+                    return bool(m.group(1) or m.group(2) or marked or
+                                all(w in FILLER or re.fullmatch(r"\d+p?", w) for w in words[k + 1:]))
+                if word.startswith("s") or ep in (480, 720, 1080, 2160) or 1900 < ep < 2100 or ep < 10 and want > 9:
+                    continue  # a season, a quality, a year
+                if len(m.group(3) or "") <= 2:
+                    continue  # "sezon 2", "cz 1"
+                break
+            if word not in FILLER and not re.fullmatch(r"\d+p", word):
+                break
+            marked = marked or word in ("odcinek", "odc", "ep", "episode", "e")
     return False
 
 
+def audio_of(text):
+    """dubbing, lektor (voice-over) or napisy (subtitles), from a title or a group name"""
+    t = (text or "").lower()
+    if re.search(r"dubbing|\bdub\b|pl ?dub|dubbingiem", t):
+        return "dub"
+    if re.search(r"lektor|voice.?over", t):
+        return "lektor"
+    return "sub"
+
+
+def cda_page(q):
+    q = re.sub(r"\s+", "_", norm(q))
+    try:
+        return fetch(f"{CDA}/video/show/{urllib.parse.quote(q)}", headers={"User-Agent": AGENT}) or ""
+    except PLError:
+        return ""
+
+
 def cda_search(show, num):
-    out, seen = [], set()
+    """cda.pl: the title and the episode, and the same with "dubbing" and "lektor" """
+    queries = []
     for name in show.titles[:2]:
-        q = re.sub(r"\s+", "_", norm(f"{name} {num}"))
-        try:
-            page = fetch(f"{CDA}/video/show/{urllib.parse.quote(q)}", headers={"User-Agent": AGENT})
-        except PLError:
-            continue
-        for m in re.finditer(r'<a[^>]*href="(/video/[0-9a-z]{6,})"[^>]*>(.*?)</a>', page or "", re.S):
+        queries += [f"{name} {num}", f"{name} odcinek {num} dubbing", f"{name} odcinek {num} lektor"]
+    with ThreadPoolExecutor(6) as ex:
+        pages = list(ex.map(cda_page, queries))
+    out, seen = [], set()
+    for page in pages:
+        for m in re.finditer(r'<a[^>]*href="(/video/[0-9a-z]{6,})"[^>]*>(.*?)</a>', page, re.S):
             vid, inner = m.group(1), m.group(2)
             text = html.unescape(re.sub(r"<[^>]+>", " ", inner)).strip()
             if not text or vid in seen or re.fullmatch(r"[\d:\s]+|Nowość.*", text):
@@ -253,35 +297,44 @@ def cda_search(show, num):
             secs = duration(times[-1]) if times else 0
             if matches(show, text, num, secs):
                 seen.add(vid)
-                out.append({"source": "cda", "host": "cda", "group": text[:80], "url": CDA + vid})
-        if out:
-            break
-    return out[:4]
+                out.append({"source": "cda", "host": "cda", "group": text[:80], "url": CDA + vid,
+                            "audio": audio_of(text)})
+    return out[:6]
+
+
+def yt_query(q):
+    exe = shutil.which("yt-dlp")
+    try:
+        p = subprocess.run([exe, "-j", "--flat-playlist", "--no-warnings", f"ytsearch10:{q}"],
+                           capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=40)
+    except subprocess.TimeoutExpired:
+        return []
+    out = []
+    for line in p.stdout.splitlines():
+        try:
+            out.append(json.loads(line))
+        except ValueError:
+            pass
+    return out
 
 
 def youtube_search(show, num):
-    exe = shutil.which("yt-dlp")
-    if not exe or not YOUTUBE:
+    """YouTube: Polish dubbing and voice-over of older series are mostly there"""
+    if not shutil.which("yt-dlp") or not YOUTUBE or not show.titles:
         return []
-    out = []
-    for name in show.titles[:1]:
-        try:
-            p = subprocess.run([exe, "-j", "--flat-playlist", "--no-warnings", f"ytsearch10:{name} odcinek {num} PL"],
-                               capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=40)
-        except subprocess.TimeoutExpired:
+    name = show.titles[0]
+    with ThreadPoolExecutor(2) as ex:
+        results = list(ex.map(yt_query, [f"{name} odcinek {num} dubbing pl", f"{name} odcinek {num} lektor pl"]))
+    out, seen = [], set()
+    for v in (x for r in results for x in r):
+        title = v.get("title") or ""
+        if v.get("id") in seen or not re.search(r"\bpl\b|polsk|dubbing|lektor|napisy", title, re.I):
             continue
-        for line in p.stdout.splitlines():
-            try:
-                v = json.loads(line)
-            except ValueError:
-                continue
-            title = v.get("title") or ""
-            if not re.search(r"\bpl\b|polsk|dubbing|lektor|napisy|odcinek", title, re.I):
-                continue
-            if matches(show, title, num, int(v.get("duration") or 0)):
-                out.append({"source": "youtube", "host": "youtube", "group": title[:80],
-                            "url": v.get("url") or f"https://www.youtube.com/watch?v={v.get('id')}"})
-    return out[:3]
+        if matches(show, title, num, int(v.get("duration") or 0)):
+            seen.add(v.get("id"))
+            out.append({"source": "youtube", "host": "youtube", "group": title[:80], "audio": audio_of(title),
+                        "url": v.get("url") or f"https://www.youtube.com/watch?v={v.get('id')}"})
+    return out[:4]
 
 
 # --- together ---------------------------------------------------------------
@@ -298,22 +351,26 @@ def episodes(show):
 
 
 def players(show, num):
-    """every candidate for the episode, in the order to try them"""
+    """every candidate for the episode, in the order to try them: dubbing first,
+    then voice-over, then subtitles"""
     found, errors = [], []
-    for fn in (docchi_players, cda_search):
-        try:
-            found += fn(show, num)
-        except PLError as e:
-            errors.append(str(e))
-    if not found:
-        found = youtube_search(show, num)
+    with ThreadPoolExecutor(3) as ex:
+        jobs = [ex.submit(fn, show, num) for fn in (docchi_players, cda_search, youtube_search)]
+        for j in jobs:
+            try:
+                found += j.result()
+            except PLError as e:
+                errors.append(str(e))
     if not found and errors:
         raise PLError("; ".join(errors))
 
     def key(p):
-        return ({"docchi": 0, "cda": 1, "youtube": 2}[p["source"]],
+        return ({"dub": 0, "lektor": 1}.get(p.get("audio"), 2), {"docchi": 0, "cda": 1, "youtube": 2}[p["source"]],
                 HOSTS.index(p["host"]) if p["host"] in HOSTS else len(HOSTS))
     return sorted(found, key=key)
+
+
+AUDIO = {"dub": "Polish dub", "lektor": "Polish voice-over", "sub": "Polish subtitles"}
 
 
 def label(p):
@@ -322,7 +379,7 @@ def label(p):
         parts.append(p["group"])
     if p["source"] != "docchi":
         parts.append(f"{p['source']} search")
-    return ", ".join(parts)
+    return AUDIO.get(p.get("audio"), AUDIO["sub"]) + ": " + ", ".join(parts)
 
 
 def height(q):
@@ -383,9 +440,6 @@ def stream(show, num, quality="best", pick=None, tries=5, web=False):
             link = dict(extract(ps[i]["url"], quality), label=label(ps[i]))
         except PLError as e:
             errors.append(f"{ps[i]['host']}: {str(e)[:90]}")
-            continue
-        if web and link["dash"] and pick is None:
-            dash = dash or (link, ps, i)
             continue
         return link, ps, i
     if dash:

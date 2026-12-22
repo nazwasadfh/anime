@@ -10,8 +10,10 @@ Python standard library only. SPDX-License-Identifier: GPL-3.0-or-later
 """
 
 import argparse
+import base64
 import hashlib
 import hmac
+import html
 import json
 import os
 import re
@@ -421,6 +423,28 @@ def proxy_url(url, referer, origin):
     return "/p?" + urllib.parse.urlencode({"u": url, "r": referer, "o": origin, "s": sign(url, referer, origin)})
 
 
+def dash_dir(base, referer, origin):
+    """a proxy folder for DASH: /d/<token>/<file> fetches <base><file>, so the
+    manifest's relative addresses work through the proxy"""
+    raw = json.dumps([base, referer, origin], separators=(",", ":")).encode()
+    tok = base64.urlsafe_b64encode(raw).decode().rstrip("=")
+    return f"/d/{tok}.{sign(base, referer, origin)[:20]}/"
+
+
+def dash_url(url, referer, origin):
+    path, _, query = url.partition("?")
+    base, _, name = path.rpartition("/")
+    return dash_dir(base + "/", referer, origin) + name + ("?" + query if query else "")
+
+
+def rewrite_mpd(text, referer, origin):
+    """absolute addresses in a DASH manifest go through the proxy too"""
+    def fix(m):
+        url = html.unescape(m.group(0))
+        return html.escape(dash_url(url, referer, origin), quote=True)
+    return re.sub(r"https?://[^\s\"'<>]+", fix, text)
+
+
 def upstream(url, referer, origin, rng=None, timeout=20):
     h = {"User-Agent": AGENT, "Accept": "*/*"}
     if referer:
@@ -499,6 +523,7 @@ def to_vtt(text):
 STATIC = {"/": ("index.html", "text/html; charset=utf-8"), "/app.js": ("app.js", "text/javascript; charset=utf-8"),
           "/style.css": ("style.css", "text/css; charset=utf-8"), "/icon.svg": ("icon.svg", "image/svg+xml"),
           "/vendor/hls.min.js": ("vendor/hls.min.js", "text/javascript; charset=utf-8"),
+          "/vendor/dash.min.js": ("vendor/dash.min.js", "text/javascript; charset=utf-8"),
           "/manifest.webmanifest": ("manifest.webmanifest", "application/manifest+json"),
           "/icon-192.png": ("icon-192.png", "image/png"), "/icon-512.png": ("icon-512.png", "image/png")}
 
@@ -569,6 +594,9 @@ class Handler(BaseHTTPRequestHandler):
                     return self.send(200, f.read(), ctype)
             if path == "/p":
                 return self.proxy(q)
+            m = re.match(r"^/d/([\w-]+)\.([0-9a-f]{20})/(.+)$", path)
+            if m:
+                return self.dash(m.group(1), m.group(2), m.group(3), urllib.parse.urlsplit(self.path).query)
             m = re.match(r"^/hls/([\w-]+)/master\.m3u8$", path)
             if m:
                 return self.master(m.group(1))
@@ -823,7 +851,8 @@ class Handler(BaseHTTPRequestHandler):
         if hit is None:
             hit = cache.put(key, pl_call(pl.stream, pl_show(al), ep, quality, pick, web=True), 600)
         link, found, i = hit
-        return {"src": proxy_url(link["video"], link["referer"], link.get("origin", "")), "hls": link["hls"], "dash": link["dash"],
+        src = (dash_url if link["dash"] else proxy_url)(link["video"], link["referer"], link.get("origin", ""))
+        return {"src": src, "hls": link["hls"], "dash": link["dash"],
                 "subs": "", "mode": "pl",
                 "title": title_of(al, media_detail(al)),
                 "options": [{"i": n, "label": pl.label(p)} for n, p in enumerate(found)], "selected": i}
@@ -852,10 +881,21 @@ class Handler(BaseHTTPRequestHandler):
             s["vtt"] = to_vtt(raw.decode("utf-8", errors="replace"))
         self.send(200, s["vtt"], "text/vtt; charset=utf-8")
 
-    def proxy(self, q):
-        url, ref, org = q.get("u", ""), q.get("r", ""), q.get("o", "")
-        if not url.startswith(("http://", "https://")) or not hmac.compare_digest(q.get("s", ""), sign(url, ref, org)):
+    def dash(self, tok, sig, rest, query):
+        try:
+            base, ref, org = json.loads(base64.urlsafe_b64decode(tok + "=" * (-len(tok) % 4)))
+        except (ValueError, TypeError):
             raise ApiError("Forbidden", 403)
+        if not str(base).startswith(("http://", "https://")) or not hmac.compare_digest(sig, sign(base, ref, org)[:20]):
+            raise ApiError("Forbidden", 403)
+        self.proxy({}, base + urllib.parse.quote(urllib.parse.unquote(rest), safe="/%:@!$&'()*+,;=-._~")
+                   + ("?" + query if query else ""), ref, org)
+
+    def proxy(self, q, url=None, ref=None, org=None):
+        if url is None:
+            url, ref, org = q.get("u", ""), q.get("r", ""), q.get("o", "")
+            if not url.startswith(("http://", "https://")) or not hmac.compare_digest(q.get("s", ""), sign(url, ref, org)):
+                raise ApiError("Forbidden", 403)
         try:
             r = upstream(url, ref, org, self.headers.get("Range"))
         except urllib.error.HTTPError as e:
@@ -865,6 +905,9 @@ class Handler(BaseHTTPRequestHandler):
         with r:
             ctype = r.headers.get("Content-Type", "")
             first = r.read(7)
+            if "dash+xml" in ctype.lower() or urllib.parse.urlparse(r.geturl()).path.endswith(".mpd") or first.startswith(b"<?xml") and ".mpd" in url:
+                text = (first + r.read(16 << 20)).decode("utf-8", errors="replace")
+                return self.send(200, rewrite_mpd(text, ref, org), "application/dash+xml")
             if "mpegurl" in ctype.lower() or first.startswith(b"#EXTM3U") or urllib.parse.urlparse(url).path.endswith(".m3u8"):
                 text = (first + r.read(16 << 20)).decode("utf-8", errors="replace")
                 if text.startswith("#EXTM3U"):

@@ -123,14 +123,18 @@ Where the players come from:
 
 1. [docchi.pl](https://docchi.pl)'s public catalogue of Polish fansubs, matched by the
    MyAnimeList id. Most players come from here.
-2. A search on cda.pl for the title and the episode number.
-3. A YouTube search, when nothing else was found.
+2. A search on cda.pl for the title and the episode number, also with "dubbing" and
+   "lektor".
+3. A YouTube search for Polish dubbing and voice-over.
+
+Each player is marked Polish dub, Polish voice-over (lektor) or Polish subtitles, and
+dubbing comes first. Free Polish dubbing exists mostly for older series; newer dubs are
+on paid services only, so most anime have subtitles.
 
 The searches are guesses: a result must carry the title and the episode number and
 last 15 to 40 minutes. Not every anime has a Polish version, and old links die. In the
 web browser, the list under the video shows every player found, with its host and
-translation group; pick another one if the first does not play. Players that send DASH
-video play in the player app only.
+translation group; pick another one if the first does not play.
 
 Sites behind a captcha or a Cloudflare check (ogladajanime.pl, naszeanime.pl) are not
 used: `anime` does not get past those.

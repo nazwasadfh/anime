@@ -6,6 +6,12 @@ const $$ = (s, r = document) => [...r.querySelectorAll(s)];
 const view = $("#view");
 let cleanup = null; // set by a page that needs to stop things when it is left
 const modeKey = (al) => `mode:${al}`;
+const scripts = {};
+const loadScript = (src) => (scripts[src] ||= new Promise((ok, fail) => {
+  const el = document.createElement("script");
+  Object.assign(el, { src, onload: ok, onerror: () => { delete scripts[src]; fail(new Error("script")); } });
+  document.head.appendChild(el);
+}));
 
 // --- helpers ----------------------------------------------------------------
 
@@ -420,7 +426,7 @@ async function pageWatch(al, ep) {
       <nav class="ep-picker" id="picker" aria-label="Episodes"></nav>
     </div>`;
   const video = $("#video"), msg = $("#pmsg"), wrap = $("#player");
-  let hls = null, meta = null, eps = [], watched = new Set(), saveTimer = null, upTimer = null, lastSaved = 0, startAt = 0;
+  let hls = null, dash = null, meta = null, eps = [], watched = new Set(), saveTimer = null, upTimer = null, lastSaved = 0, startAt = 0;
   const say = (html) => { msg.innerHTML = html ? `<div>${html}</div>` : ""; };
 
   const save = (force) => {
@@ -500,6 +506,7 @@ async function pageWatch(al, ep) {
 
   const attach = (s) => {
     if (hls) { hls.destroy(); hls = null; }
+    if (dash) { dash.reset(); dash = null; }
     $$("track", video).forEach((t) => t.remove());
     video.removeAttribute("src");
     if (s.subs) {
@@ -509,8 +516,13 @@ async function pageWatch(al, ep) {
       t.addEventListener("load", () => (t.track.mode = "showing"));
     }
     if (s.dash) {
-      say("This player sends a format the browser cannot play.<br>Choose another player, or open the episode in the player app.");
-      return;
+      loadScript("/vendor/dash.min.js").then(() => {
+        if (!window.dashjs) throw new Error();
+        dash = dashjs.MediaPlayer().create();
+        dash.updateSettings({ streaming: { buffer: { bufferTimeAtTopQuality: isPhone() ? 20 : 40 } } });
+        dash.on(dashjs.MediaPlayer.events.ERROR, (ev) => say(`This source did not load (${esc(ev.error?.message || "DASH error")}).<br>Choose another source, or open the episode in the player app.`));
+        dash.initialize(video, s.src, true);
+      }).catch(() => say("This browser cannot play this stream.<br>Open the episode in the player app."));
     }
     const native = video.canPlayType("application/vnd.apple.mpegurl");
     if (s.hls && window.Hls && Hls.isSupported()) {
@@ -523,6 +535,8 @@ async function pageWatch(al, ep) {
         if (data.type === Hls.ErrorTypes.MEDIA_ERROR) return hls.recoverMediaError();
         say(`This source did not load (${esc(data.details)}).<br>Choose another source, or open the episode in the player app.`);
       });
+    } else if (s.dash) {
+      // dash.js attaches itself above
     } else if (s.hls && !native) {
       say("This browser cannot play this stream.<br>Open the episode in the player app.");
       return;
@@ -597,6 +611,7 @@ async function pageWatch(al, ep) {
     if (fsEl()) document.exitFullscreen?.().catch(() => {});
     if ("mediaSession" in navigator) navigator.mediaSession.metadata = null;
     if (hls) hls.destroy();
+    if (dash) dash.reset();
     video.pause();
     video.removeAttribute("src");
     video.load();
