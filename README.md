@@ -32,7 +32,7 @@ History is shared with ani-cli, so `ani-cli -c` and `anime` continue from the sa
 - [fzf](https://github.com/junegunn/fzf) (or `rofi` / `dmenu`) for the menus
 - [mpv](https://mpv.io) (or vlc / iina) to play in a player
 - `python3` for the web browser (standard library only, nothing to `pip install`)
-- For OglądajAnime only: `python3`, [yt-dlp](https://github.com/yt-dlp/yt-dlp) and an account on ogladajanime.pl
+- For Polish only: `python3` and [yt-dlp](https://github.com/yt-dlp/yt-dlp)
 
 ## Installation
 
@@ -96,7 +96,7 @@ anime --settings             # change the saved settings
 | `-m`, `--menu` | Show the menu |
 | `--settings` | Change the settings |
 | `-H`, `--history` | Watched series: next episode, replay, remove |
-| `--sub`, `--dub` | Language for this run |
+| `--sub`, `--dub`, `--pl` | Language for this run: Japanese, English dub, Polish (beta) |
 | `-U`, `--update` | Update anime and ani-cli |
 | `--check` | Check that the web browser supports the installed ani-cli |
 | `-V`, `--version`, `-h`, `--help`, `--ani-help` | Versions, help, ani-cli's help |
@@ -104,31 +104,32 @@ anime --settings             # change the saved settings
 Any other option goes to ani-cli: `-e`, `-q`, `-S`, `-d` (download), `-v` (vlc),
 `-s` (syncplay), `--skip`, `-N`, `--rofi`, ...
 
-## OglądajAnime: Polish audio and subtitles
+## Polish (beta)
 
-> **Not working at the moment.** Since late 2026 ogladajanime.pl asks for a Cloudflare
-> Turnstile check (a captcha) before every player list, and `anime` does not get past
-> captchas. Searching and episode lists still work; playing does not.
-
-The second source, next to ani-cli. [ogladajanime.pl](https://ogladajanime.pl) has
-Polish subtitles, Polish dubbing and voice-over. It shows episodes only to signed-in
-users, so it needs your account there.
-
-1. Choose it in the settings (`anime --settings` → Source, or Settings in the web browser).
-2. Sign in with your OglądajAnime login and password. They are checked, then saved in
-   `~/.config/anime/config`, which only you can read.
-3. Pick the language: Polish audio (dubbing or voice-over) or Polish subtitles.
+A third language next to Japanese and the English dub: Polish subtitles or Polish
+dubbing. Pick it on an anime's page in the web browser, in the settings, or for one run:
 
 ```sh
-anime --oa frieren -e 3          # this run only, without changing the settings
-anime --oa --sub frieren         # Polish subtitles
+anime --pl frieren -e 3
 ```
 
-The site hosts no videos: each episode has players on other sites (cda.pl, sibnet, vk,
-Dailymotion, ...). `anime` tries them best first and gets the video with yt-dlp. If one
-is dead, the next one plays. In the web browser, the player list under the video shows
-every player of the episode with its host, quality and translation group. Anime pages
-are matched to AniList by their MyAnimeList id.
+No Polish site hosts the videos itself; they link players on cda.pl, vk, Dailymotion,
+sibnet, filemoon and others. `anime` gathers those players from several places and
+plays the first that works, with yt-dlp:
+
+1. [docchi.pl](https://docchi.pl)'s public catalogue of Polish fansubs, matched by the
+   MyAnimeList id. Most players come from here.
+2. A search on cda.pl for the title and the episode number.
+3. A YouTube search, when nothing else was found.
+
+The searches are guesses: a result must carry the title and the episode number and
+last 15 to 40 minutes. Not every anime has a Polish version, and old links die. In the
+web browser, the list under the video shows every player found, with its host and
+translation group; pick another one if the first does not play. Players that send DASH
+video play in the player app only.
+
+Sites behind a captcha or a Cloudflare check (ogladajanime.pl, naszeanime.pl) are not
+used: `anime` does not get past those.
 
 ## The web browser
 

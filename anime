@@ -23,7 +23,7 @@
 # Parts adapted from ani-cli (https://github.com/pystardust/ani-cli), GPL-3.0.
 
 # shellcheck disable=SC2034,SC2154 # variables used by the functions loaded from ani-cli
-version_number="1.3.2"
+version_number="1.4.0"
 repo="nazwasadfh/anime"
 repo_raw="${ANIME_RAW:-https://raw.githubusercontent.com/$repo/main}"
 
@@ -86,10 +86,9 @@ histfile="$hist_dir/ani-hsts"
 
 config_dir="${XDG_CONFIG_HOME:-$HOME/.config}/anime"
 config_file="$config_dir/config"
-config_keys="mode quality player skip menu download_dir port host open source oa_lang oa_login oa_pass"
+config_keys="mode quality player skip menu download_dir port host open"
 cfg_mode=sub cfg_quality=best cfg_player=auto cfg_skip=0 cfg_menu=fzf
 cfg_download_dir="" cfg_port=8686 cfg_host=127.0.0.1 cfg_open=1
-cfg_source=ani-cli cfg_oa_lang=dub cfg_oa_login="" cfg_oa_pass=""
 
 load_config() {
     [ -f "$config_file" ] || return 0
@@ -97,14 +96,15 @@ load_config() {
         case "$_line" in '' | '#'*) continue ;; esac
         _k="${_line%%=*}" _v="${_line#*=}"
         case "$_k" in *[!a-z_]* | '') continue ;; esac
+        # 1.3: OglądajAnime was a source; Polish is a language now
+        [ "$_k" = source ] && [ "$_v" = oa ] && cfg_mode=pl
         case " $config_keys " in *" $_k "*) eval "cfg_$_k=\$_v" ;; esac
     done <"$config_file"
+    case "$cfg_mode" in sub | dub | pl) ;; *) cfg_mode=sub ;; esac
 }
 
 save_config() {
     mkdir -p "$config_dir" || die "Cannot create $config_dir"
-    # it can hold the OglądajAnime password
-    (umask 077 && : >"$config_file.new") || die "Cannot write $config_file"
     {
         printf "# anime settings: edit here or with \`anime --settings\`\n"
         for _k in $config_keys; do
@@ -119,7 +119,8 @@ env_mode="${ANI_CLI_MODE:-}" env_quality="${ANI_CLI_QUALITY:-}" env_player="${AN
 env_skip="${ANI_CLI_SKIP_INTRO:-}" env_menu="${ANI_CLI_MENU:-}" env_dl="${ANI_CLI_DOWNLOAD_DIR:-}"
 
 apply_env() {
-    ANI_CLI_MODE="${env_mode:-$cfg_mode}"
+    ANI_CLI_MODE="$(mode_now)"
+    [ "$ANI_CLI_MODE" = pl ] && ANI_CLI_MODE=sub # Polish is played by anime itself
     ANI_CLI_QUALITY="${env_quality:-$cfg_quality}"
     ANI_CLI_SKIP_INTRO="${env_skip:-$cfg_skip}"
     ANI_CLI_MENU="${env_menu:-$cfg_menu}"
@@ -237,16 +238,8 @@ download_menu() {
 
 settings_menu() {
     while :; do
-        if [ "$cfg_source" = oa ]; then
-            _src="OglądajAnime (Polish)" _lng="$(oa_lang_name "$cfg_oa_lang")"
-        else
-            _src="ani-cli (Japanese and English)"
-            _lng="$cfg_mode (sub = Japanese audio + subtitles, dub = English audio)"
-        fi
         _c="$(printf "%s\n" \
-            "Source:            $_src" \
-            "Language:          $_lng" \
-            "OglądajAnime account: ${cfg_oa_login:-not set}" \
+            "Language:          $(mode_name "$cfg_mode")" \
             "Quality:           $cfg_quality" \
             "Player:            $cfg_player" \
             "Skip intro:        $(onoff "$cfg_skip") (needs ani-skip)" \
@@ -257,21 +250,12 @@ settings_menu() {
             "Open the web browser automatically: $(onoff "$cfg_open")" \
             "Back" | pick "Settings>" "Saved in $config_file")" || return 0
         case "$_c" in
-            Source*)
-                _v="$(printf "%s\n" "ani-cli  Japanese audio with English subtitles, or the English dub" \
-                    "oa  OglądajAnime: Polish audio or Polish subtitles (needs an account and yt-dlp)" | pick "Source>")" &&
-                    cfg_source="${_v%% *}"
-                [ "$cfg_source" = oa ] && ! command -v yt-dlp >/dev/null && warn "OglądajAnime needs yt-dlp: https://github.com/yt-dlp/yt-dlp"
-                [ "$cfg_source" = oa ] && [ -z "$cfg_oa_pass" ] && save_config && oa_account_menu
-                ;;
             Language*)
-                if [ "$cfg_source" = oa ]; then
-                    [ "$cfg_oa_lang" = sub ] && cfg_oa_lang=dub || cfg_oa_lang=sub
-                else
-                    [ "$cfg_mode" = sub ] && cfg_mode=dub || cfg_mode=sub
-                fi
+                _v="$(printf "%s\n" "sub  Japanese audio with English subtitles" "dub  English dub" \
+                    "pl  Polish (beta): Polish subtitles or dubbing from several sites, needs yt-dlp" | pick "Language>")" &&
+                    cfg_mode="${_v%% *}"
+                [ "$cfg_mode" = pl ] && ! command -v yt-dlp >/dev/null && warn "Polish needs yt-dlp: https://github.com/yt-dlp/yt-dlp"
                 ;;
-            *account*) oa_account_menu ;;
             Quality*) _v="$(printf "%s\n" best 1080 720 480 360 worst | pick "Quality>")" && cfg_quality="$_v" ;;
             Player*)
                 if [ "$termux" = 1 ]; then
@@ -305,11 +289,7 @@ settings_menu() {
 
 main_menu() {
     while :; do
-        if [ "$(source_now)" = oa ]; then
-            _head="anime $version_number · OglądajAnime · $(oa_lang_name "$(oa_lang_now)") · $cfg_quality"
-        else
-            _head="anime $version_number · ani-cli $(ani_cli_version) · $cfg_mode · $cfg_quality"
-        fi
+        _head="anime $version_number · ani-cli $(ani_cli_version) · $(mode_name "$(mode_now)") · $cfg_quality"
         _c="$(printf "%s\n" \
             "Search and watch" \
             "Continue watching" \
@@ -324,13 +304,13 @@ main_menu() {
         case "$_c" in
             Search*)
                 _q="$(ask "Search anime:")" && [ -n "$_q" ] || continue
-                if [ "$(source_now)" = oa ]; then
-                    oa_search "$_q" && oa_watch "$oa_slug" "$oa_title" ""
+                if [ "$(mode_now)" = pl ]; then
+                    pl_search "$_q" && pl_watch "$pl_mal" "$pl_title" ""
                 else
                     run_ani "$_q"
                 fi
                 ;;
-            Continue*) if [ "$(source_now)" = oa ]; then oa_continue; else run_ani -c; fi ;;
+            Continue*) if [ "$(mode_now)" = pl ]; then pl_continue; else run_ani -c; fi ;;
             History) history_menu ;;
             *web*) start_web ;;
             Download*) download_menu ;;
@@ -460,8 +440,8 @@ api() {
             play_episode
             return 0
             ;;
-        oa-play) # <video url> <referer> <user agent> <title>
-            oa_launch "$@"
+        play-url) # <video url> <referer> <user agent> <title>
+            pl_launch "$@"
             return 0
             ;;
         history-add) # <anime id> <title> <episode>
@@ -472,22 +452,28 @@ api() {
     esac
 }
 
-# --- OglądajAnime (Polish audio and subtitles) ------------------------------
+# --- Polish (beta) -----------------------------------------------------------
+# Polish subtitles or dubbing from several sites (web/pl.py), played with yt-dlp.
 
-oa_history="${XDG_STATE_HOME:-$HOME/.local/state}/anime/oa-history" # episode TAB slug TAB title
+pl_history="${XDG_STATE_HOME:-$HOME/.local/state}/anime/pl-history" # episode TAB MAL id TAB title
 
-source_now() { printf "%s" "${env_source:-$cfg_source}"; }
-oa_lang_now() { printf "%s" "${env_oa_lang:-$cfg_oa_lang}"; }
-oa_lang_name() { [ "$1" = sub ] && printf "Polish subtitles" || printf "Polish audio"; }
+mode_now() { printf "%s" "${env_mode:-$cfg_mode}"; }
+mode_name() {
+    case "$1" in
+        dub) printf "English dub" ;;
+        pl) printf "Polish (beta)" ;;
+        *) printf "Japanese" ;;
+    esac
+}
 
-oa_py() {
-    command -v python3 >/dev/null || die "OglądajAnime needs python3."
+pl_py() {
+    command -v python3 >/dev/null || die "Polish needs python3."
     _wd="$(web_dir)" || die "anime's files not found. Reinstall anime, or set ANIME_WEB_DIR."
-    python3 "$_wd/oa.py" "$@"
+    python3 "$_wd/pl.py" "$@"
 }
 
 # $1 video url, $2 referer, $3 user agent, $4 title
-oa_launch() {
+pl_launch() {
     command -v dep_ch_failover >/dev/null || load_ani_funcs
     _pf="$(detect_player)" || die "No player found. Install mpv or vlc."
     case "$_pf" in
@@ -500,106 +486,87 @@ oa_launch() {
     esac
 }
 
-oa_hist_add() { # $1 slug, $2 title, $3 episode
-    mkdir -p "${oa_history%/*}"
+pl_hist_add() { # $1 MAL id, $2 title, $3 episode
+    mkdir -p "${pl_history%/*}"
     {
-        [ -f "$oa_history" ] && awk -F '\t' -v s="$1" '$2 != s' "$oa_history"
+        [ -f "$pl_history" ] && awk -F '\t' -v s="$1" '$2 != s' "$pl_history"
         printf "%s\t%s\t%s\n" "$3" "$1" "$2"
-    } >"$oa_history.new" && mv -f "$oa_history.new" "$oa_history"
+    } >"$pl_history.new" && mv -f "$pl_history.new" "$pl_history"
 }
 
-# $1 query: sets oa_slug and oa_title
-oa_search() {
-    _r="$(oa_py search "$1")" || { pause; return 1; }
-    [ -n "$_r" ] || { warn "Nothing found for \"$1\" on OglądajAnime"; pause; return 1; }
+# $1 query: sets pl_mal and pl_title
+pl_search() {
+    _r="$(pl_py search "$1")" || { pause; return 1; }
+    [ -n "$_r" ] || { warn "Nothing found for \"$1\""; pause; return 1; }
     if [ "$(printf "%s\n" "$_r" | wc -l)" -eq 1 ]; then
         _line="$_r"
     else
-        _c="$(printf "%s\n" "$_r" | awk -F '\t' '{ printf "%d  %s  (%s)\n", NR, $2, $3 }' | pick "Anime>" "OglądajAnime")" || return 1
+        _c="$(printf "%s\n" "$_r" | awk -F '\t' '{ printf "%d  %s%s\n", NR, $2, ($3 > 0 ? "  (" $3 " episodes)" : "") }' |
+            pick "Anime>" "Polish (beta)")" || return 1
         _line="$(printf "%s\n" "$_r" | sed -n "${_c%% *}p")"
     fi
-    oa_slug="$(printf "%s" "$_line" | cut -f 1)" oa_title="$(printf "%s" "$_line" | cut -f 2)"
+    pl_mal="$(printf "%s" "$_line" | cut -f 1)" pl_title="$(printf "%s" "$_line" | cut -f 2)"
 }
 
-# $1 slug, $2 title, $3 episode (empty: choose)
-oa_watch() {
-    msg "Loading the episodes of $2"
-    _eps="$(oa_py episodes "$1")" || { pause; return 0; }
+# $1 MAL id, $2 title, $3 episode (empty: choose)
+pl_watch() {
+    msg "Looking for Polish episodes of $2"
+    _eps="$(pl_py episodes "$1")" || { pause; return 0; }
+    [ -n "$_eps" ] || { warn "No Polish version of $2 was found"; pause; return 0; }
     _ep="${3:-}"
-    _lang="$(oa_lang_now)"
     while :; do
         if [ -z "$_ep" ]; then
-            _ep="$(printf "%s\n" "$_eps" | awk -F '\t' '{ printf "%s  %s%s\n", $1, $3, ($4 != "" && $4 != "pl") ? "  [" $4 "]" : "" }' |
-                pick "Episode>" "$2")" || return 0
-            _ep="${_ep%% *}"
+            _ep="$(printf "%s\n" "$_eps" | pick "Episode>" "$2, Polish (beta)")" || return 0
         fi
-        printf "%s\n" "$_eps" | cut -f 1 | grep -qxF "$_ep" || { warn "Episode $_ep is not on OglądajAnime"; _ep=""; continue; }
-        msg "Finding a player for episode $_ep ($(oa_lang_name "$_lang"))"
-        if _s="$(oa_py stream "$1" "$_ep" "$_lang" "${env_quality:-$cfg_quality}")"; then
+        printf "%s\n" "$_eps" | grep -qxF "$_ep" || { warn "There is no episode $_ep"; _ep=""; continue; }
+        msg "Looking for a Polish player for episode $_ep"
+        if _s="$(pl_py stream "$1" "$_ep" "${env_quality:-$cfg_quality}")"; then
             msg "Episode $_ep: $(printf "%s" "$_s" | cut -f 4)"
-            oa_launch "$(printf "%s" "$_s" | cut -f 1)" "$(printf "%s" "$_s" | cut -f 2)" \
+            pl_launch "$(printf "%s" "$_s" | cut -f 1)" "$(printf "%s" "$_s" | cut -f 2)" \
                 "$(printf "%s" "$_s" | cut -f 3)" "$2 - episode $_ep"
-            oa_hist_add "$1" "$2" "$_ep"
+            pl_hist_add "$1" "$2" "$_ep"
         fi
-        _next="$(printf "%s\n" "$_eps" | awk -F '\t' -v e="$_ep" 'f { print $1; exit } $1 == e { f = 1 }')"
-        _prev="$(printf "%s\n" "$_eps" | awk -F '\t' -v e="$_ep" '$1 == e { print p; exit } { p = $1 }')"
-        _other=dub && [ "$_lang" = dub ] && _other=sub
+        _next="$(printf "%s\n" "$_eps" | awk -v e="$_ep" 'f { print; exit } $0 == e { f = 1 }')"
+        _prev="$(printf "%s\n" "$_eps" | awk -v e="$_ep" '$0 == e { print p; exit } { p = $0 }')"
         _a="$(printf "%s\n" ${_next:+"Next episode ($_next)"} "Replay episode $_ep" ${_prev:+"Previous episode ($_prev)"} \
-            "Choose an episode" "Switch to $(oa_lang_name "$_other")" "Back" | pick "$2>" "Episode $_ep, $(oa_lang_name "$_lang")")" || return 0
+            "Choose an episode" "Back" | pick "$2>" "Episode $_ep, Polish (beta)")" || return 0
         case "$_a" in
             Next*) _ep="$_next" ;;
             Replay*) ;;
             Previous*) _ep="$_prev" ;;
             Choose*) _ep="" ;;
-            Switch*) _lang="$_other" ;;
             *) return 0 ;;
         esac
     done
 }
 
-oa_continue() {
-    [ -s "$oa_history" ] || { warn "Nothing watched on OglądajAnime yet"; pause; return 0; }
-    _c="$(sed '1!G;h;$!d' "$oa_history" | awk -F '\t' '{ printf "%d  %s  (episode %s)\n", NR, $3, $1 }' |
-        pick "Continue>" "OglądajAnime, newest first")" || return 0
-    _line="$(sed '1!G;h;$!d' "$oa_history" | sed -n "${_c%% *}p")"
+pl_continue() {
+    [ -s "$pl_history" ] || { warn "Nothing watched in Polish yet"; pause; return 0; }
+    _c="$(sed '1!G;h;$!d' "$pl_history" | awk -F '\t' '{ printf "%d  %s  (episode %s)\n", NR, $3, $1 }' |
+        pick "Continue>" "Polish, newest first")" || return 0
+    _line="$(sed '1!G;h;$!d' "$pl_history" | sed -n "${_c%% *}p")"
     _ep="$(printf "%s" "$_line" | cut -f 1)"
-    _next="$(oa_py episodes "$(printf "%s" "$_line" | cut -f 2)" | awk -F '\t' -v e="$_ep" 'f { print $1; exit } $1 == e { f = 1 }')"
-    oa_watch "$(printf "%s" "$_line" | cut -f 2)" "$(printf "%s" "$_line" | cut -f 3)" "${_next:-$_ep}"
+    _next="$(pl_py episodes "$(printf "%s" "$_line" | cut -f 2)" | awk -v e="$_ep" 'f { print; exit } $0 == e { f = 1 }')"
+    pl_watch "$(printf "%s" "$_line" | cut -f 2)" "$(printf "%s" "$_line" | cut -f 3)" "${_next:-$_ep}"
 }
 
-oa_account_menu() {
-    _l="$(ask "OglądajAnime login:" "$cfg_oa_login")" || return 0
-    [ -n "$_l" ] || return 0
-    printf "\033[1;36mPassword (not shown):\033[0m " >/dev/tty
-    stty -echo </dev/tty 2>/dev/null
-    IFS= read -r _p </dev/tty
-    stty echo </dev/tty 2>/dev/null
-    printf "\n" >/dev/tty
-    [ -n "$_p" ] || return 0
-    if OA_LOGIN="$_l" OA_PASS="$_p" oa_py login >/dev/null; then
-        cfg_oa_login="$_l" cfg_oa_pass="$_p"
-        save_config
-        msg "Signed in to OglądajAnime as $_l"
-    fi
-    pause
-}
-
-# command line: anime --oa [-e <episode>] <query>
-oa_cli() {
+# command line: anime --pl [-e <episode>] [-q <quality>] <query>
+pl_cli() {
     _e="" _q=""
     while [ $# -gt 0 ]; do
         case "$1" in
             -e | --episode) _e="${2:-}" && shift ;;
             -q | --quality) env_quality="${2:-}" && shift ;;
-            -*) die "Option $1 works with ani-cli only, not with --oa" ;;
+            -c | --continue) pl_continue && exit 0 ;;
+            -*) die "Option $1 works with Japanese and English, not with Polish" ;;
             *) _q="${_q:+$_q }$1" ;;
         esac
         shift
     done
-    [ -n "$_q" ] || _q="$(ask "Search anime on OglądajAnime:")"
+    [ -n "$_q" ] || _q="$(ask "Search anime:")"
     [ -n "$_q" ] || exit 0
-    oa_search "$_q" || exit 1
-    oa_watch "$oa_slug" "$oa_title" "$_e"
+    pl_search "$_q" || exit 1
+    pl_watch "$pl_mal" "$pl_title" "$_e"
 }
 
 # --- web browser ------------------------------------------------------------
@@ -688,9 +655,8 @@ help_info() {
       -m, --menu              Show the menu
           --settings          Change the settings
       -H, --history           Watched series
-          --sub | --dub       Language for this run (with --oa: Polish subtitles or Polish audio)
-          --oa                OglądajAnime for this run: Polish audio or subtitles
-          --ani-cli           ani-cli for this run
+          --sub | --dub       Japanese (subtitles) or English dub for this run
+          --pl                Polish (beta) for this run: Polish subtitles or dubbing
       -U, --update            Update anime and ani-cli
           --check             Check that the web browser works with this ani-cli
       -V, --version
@@ -707,7 +673,7 @@ help_info() {
       %s frieren -e 1
       %s --dub -q 720 blue lock -e 5-6
       %s --web --host 0.0.0.0
-      %s --oa frieren -e 3
+      %s --pl frieren -e 3
     \n" "${0##*/}" "${0##*/}" "${0##*/}" "$cfg_port" "$config_file" "${0##*/}" "${0##*/}" "${0##*/}" "${0##*/}"
     exit 0
 }
@@ -723,7 +689,6 @@ if [ "${1:-}" = "--api" ]; then
 fi
 
 action="" web_port="" web_host="" web_open="" _want=""
-env_source="${ANIME_SOURCE:-}" env_oa_lang=""
 set_args=0
 for _arg in "$@"; do
     # rebuild "$@" without the options handled here
@@ -744,10 +709,9 @@ for _arg in "$@"; do
         -m | --menu) action=menu ;;
         --settings) action=settings ;;
         -H | --history) action=history ;;
-        --sub) env_mode=sub env_oa_lang=sub ;;
-        --dub) env_mode=dub env_oa_lang=dub ;;
-        --oa) env_source=oa ;;
-        --ani-cli) env_source=ani-cli ;;
+        --sub) env_mode=sub ;;
+        --dub) env_mode=dub ;;
+        --pl | --oa) env_mode=pl ;;
         -U | --update) action=update ;;
         --check) action=check ;;
         -V | --version) action=version ;;
@@ -776,10 +740,7 @@ case "$action" in
         _wd="$(web_dir)" || die "Web files not found"
         command -v python3 >/dev/null || warn "python3 is missing: the web browser needs it"
         [ "$termux" = 1 ] && termux_check
-        if [ "$(source_now)" = oa ]; then
-            command -v yt-dlp >/dev/null || warn "yt-dlp is missing: OglądajAnime needs it to play the videos"
-            [ -n "$cfg_oa_pass" ] || [ -n "${OA_PASS:-}" ] || warn "No OglądajAnime account set: anime --settings, then OglądajAnime account"
-        fi
+        command -v yt-dlp >/dev/null || warn "yt-dlp is missing: Polish (beta) needs it to play the videos"
         printf "\033[1;32mOK: anime %s works with ani-cli %s (%s), web files in %s\033[0m\n" \
             "$version_number" "$(ani_cli_version)" "$ani_cli" "$_wd"
         exit 0
@@ -798,8 +759,8 @@ case "$action" in
     history) set_menu && history_menu ;;
     menu) set_menu && main_menu ;;
     *)
-        if [ "$(source_now)" = oa ]; then
-            set_menu && oa_cli "$@"
+        if [ "$(mode_now)" = pl ]; then
+            set_menu && pl_cli "$@"
         else
             run_ani "$@"
         fi
