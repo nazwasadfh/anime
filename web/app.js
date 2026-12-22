@@ -246,11 +246,65 @@ function nextUp(eps, d) {
   return { ep: eps[0] };
 }
 
-const MODES = { sub: "Japanese", dub: "English dub", pl: "Polish" };
+// a mode is a pair of audio and subtitles
+const AUDIO = { ja: "Japanese", en: "English", pl: "Polish" };
+const SUBS = { en: "English", pl: "Polish", off: "Off" };
+const COMBOS = { sub: ["ja", "en"], dub: ["en", "off"], plsub: ["ja", "pl"], pldub: ["pl", "off"] };
+const modeOf = (a, s) => Object.keys(COMBOS).find((m) => COMBOS[m][0] === a && COMBOS[m][1] === s);
+const fixMode = (m) => (m === "pl" ? "plsub" : COMBOS[m] ? m : "");
+const isPl = (m) => m === "plsub" || m === "pldub";
+const modeName = (m) => { const [a, s] = COMBOS[m] || COMBOS.sub; return s === "off" ? `${AUDIO[a]} audio` : `${AUDIO[a]} audio, ${SUBS[s]} subtitles`; };
 
-function modeSwitch(id, mode) {
-  return `<div class="seg" id="${id}" role="group" aria-label="Language">${Object.entries(MODES).map(([k, l]) =>
-    `<button type="button" data-m="${k}" aria-pressed="${mode === k}">${l}${k === "pl" ? ' <span class="beta">beta</span>' : ""}</button>`).join("")}</div>`;
+function langSwitch(id) {
+  const seg = (kind, names, label) => `<div class="lang-row"><span class="lang-label">${label}</span>
+    <div class="seg" role="group" aria-label="${label}" data-kind="${kind}">${Object.entries(names).map(([k, l]) =>
+      `<button type="button" data-v="${k}">${l}${kind === "a" && k === "pl" ? ' <span class="beta">beta</span>' : ""}</button>`).join("")}</div></div>`;
+  return `<div class="lang" id="${id}">${seg("a", AUDIO, "Audio")}${seg("s", SUBS, "Subtitles")}</div>`;
+}
+
+// avail: mode -> true (there), false (not there), undefined (still checking)
+function langControl(id, getMode, setMode, avail) {
+  const root = $("#" + id);
+  const ok = (m) => m && (avail ? avail[m] === true || avail[m] === null : true);
+  const render = () => {
+    const [ca, cs] = COMBOS[getMode()] || COMBOS.sub;
+    $$('[data-kind="a"] button', root).forEach((b) => {
+      const a = b.dataset.v;
+      b.setAttribute("aria-pressed", String(a === ca));
+      b.disabled = a !== ca && !Object.keys(COMBOS).some((m) => COMBOS[m][0] === a && ok(m));
+      b.title = b.disabled ? (avail && Object.keys(COMBOS).some((m) => COMBOS[m][0] === a && avail[m] === undefined) ? "Checking…" : "Not available for this episode") : "";
+    });
+    $$('[data-kind="s"] button', root).forEach((b) => {
+      const m = modeOf(ca, b.dataset.v);
+      b.setAttribute("aria-pressed", String(b.dataset.v === cs));
+      b.disabled = b.dataset.v !== cs && !ok(m);
+      b.title = b.disabled ? (!m ? `Not with ${AUDIO[ca]} audio` : avail?.[m] === undefined ? "Checking…" : "Not available for this episode") : "";
+    });
+  };
+  $$('[data-kind="a"] button', root).forEach((b) => (b.onclick = () => {
+    const cs = (COMBOS[getMode()] || COMBOS.sub)[1];
+    const m = modeOf(b.dataset.v, cs) && ok(modeOf(b.dataset.v, cs)) ? modeOf(b.dataset.v, cs)
+      : Object.keys(COMBOS).find((x) => COMBOS[x][0] === b.dataset.v && ok(x));
+    if (m && m !== getMode()) setMode(m);
+    render();
+  }));
+  $$('[data-kind="s"] button', root).forEach((b) => (b.onclick = () => {
+    const m = modeOf((COMBOS[getMode()] || COMBOS.sub)[0], b.dataset.v);
+    if (m && m !== getMode()) setMode(m);
+    render();
+  }));
+  render();
+  return render;
+}
+
+// what an episode has: ani-cli's sub and dub, and the Polish players
+function checkLangs(al, ep, avail, done) {
+  for (const which of ["base", "pl"]) {
+    api(`languages?${new URLSearchParams({ al, ep, which })}`)
+      .then((r) => Object.assign(avail, r))
+      .catch(() => Object.assign(avail, which === "pl" ? { plsub: false, pldub: false } : { sub: false, dub: false }))
+      .finally(done);
+  }
 }
 
 async function pageAnime(al) {
@@ -264,7 +318,7 @@ async function pageAnime(al) {
     return;
   }
   const m = d.media;
-  let mode = sessionStorage.getItem(modeKey(al)) || d.settings.mode || "sub";
+  let mode = fixMode(sessionStorage.getItem(modeKey(al))) || fixMode(d.settings.mode) || "sub";
   const desc = cleanDesc(m.description);
   const studio = (m.studios?.nodes || [])[0]?.name;
   const alt = m.title.romaji && m.title.romaji !== titleOf(m) ? m.title.romaji : m.title.native || "";
@@ -298,7 +352,7 @@ async function pageAnime(al) {
         <div class="actions">
           <button class="btn primary" id="play-main" disabled><span class="spinner small"></span>Looking for episodes</button>
           <button class="btn" id="play-app" disabled title="Play with ani-cli in mpv, VLC or your phone's player app">${icon("tv")}Player app</button>
-          ${modeSwitch("mode", mode)}
+          ${langSwitch("mode")}
         </div>
         ${desc ? `<p class="desc clamp" id="desc">${esc(desc).replace(/\n/g, "<br>")}</p>${desc.length > 300 ? `<button class="link" id="more" aria-expanded="false">Show more</button>` : ""}` : ""}
         <div class="genres">${(m.genres || []).map((g) => `<a href="#/browse?genre=${encodeURIComponent(g)}">${esc(g)}</a>`).join("")}</div>
@@ -317,14 +371,21 @@ async function pageAnime(al) {
     e.target.textContent = open ? "Show less" : "Show more";
     e.target.setAttribute("aria-expanded", String(open));
   });
+  const avail = {};
+  let checked = null;
   const setMode = (v) => {
-    const reload = (v === "pl") !== (mode === "pl");
+    const reload = isPl(v) !== isPl(mode);
     mode = v;
     sessionStorage.setItem(modeKey(al), v);
-    $$("#mode button").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.m === v)));
     if (reload) { $("#eps").innerHTML = spinner(); loadEps(); }
   };
-  $$("#mode button").forEach((b) => (b.onclick = () => setMode(b.dataset.m)));
+  const renderLang = langControl("mode", () => mode, setMode, avail);
+  // the languages of the episode that would play: checked once
+  const checkFor = (ep) => {
+    if (checked) return;
+    checked = ep;
+    checkLangs(al, ep, avail, renderLang);
+  };
 
   const watch = (ep) => (location.hash = `#/watch/${al}/${encodeURIComponent(ep)}?mode=${mode}`);
   const playApp = async (ep, btn) => {
@@ -348,6 +409,7 @@ async function pageAnime(al) {
   const renderEps = () => {
     if (!eps.length) return;
     const up = nextUp(eps, d);
+    checkFor(up.ep);
     const main = $("#play-main");
     main.disabled = false;
     main.innerHTML = icon("play") + (up.resume ? `Resume episode ${esc(up.ep)} at ${fmtTime(up.resume)}` : up.again ? `Watch episode ${esc(up.ep)} again` : `Play episode ${esc(up.ep)}`);
@@ -392,7 +454,7 @@ async function pageAnime(al) {
     try {
       const r = await api(`anime/${al}/episodes?mode=${mode}`);
       eps = r.episodes;
-      if (!eps.length) throw new Error(mode === "pl" ? "No Polish version of this anime was found." : "No episodes have been released yet.");
+      if (!eps.length) throw new Error(isPl(mode) ? "No Polish version of this anime was found." : "No episodes have been released yet.");
       renderEps();
     } catch (e) {
       $("#play-main").innerHTML = "Not available";
@@ -407,7 +469,7 @@ async function pageAnime(al) {
 
 async function pageWatch(al, ep) {
   ep = decodeURIComponent(ep);
-  let mode = query().get("mode") || sessionStorage.getItem(modeKey(al)) || "";
+  let mode = fixMode(query().get("mode")) || fixMode(sessionStorage.getItem(modeKey(al))) || "";
   view.innerHTML = `
     <div class="player" id="player">
       <video id="video" controls autoplay playsinline preload="auto" crossorigin="anonymous"></video>
@@ -419,7 +481,7 @@ async function pageWatch(al, ep) {
       <div class="controls">
         <button class="btn" id="prev">${icon("prev")}Previous</button>
         <button class="btn" id="next">Next${icon("next")}</button>
-        ${modeSwitch("pmode", mode || "sub")}
+        ${langSwitch("pmode")}
         <select class="sel" id="source" aria-label="Quality and server"></select>
         <button class="btn" id="app" style="grid-column:1/-1">${icon("tv")}Open in the player app</button>
       </div>
@@ -457,15 +519,16 @@ async function pageWatch(al, ep) {
     } catch (e) { toast(e.message, true); }
   };
 
-  const setModeUi = () => $$("#pmode button").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.m === mode)));
-  $$("#pmode button").forEach((b) => (b.onclick = () => {
-    if (b.dataset.m === mode) return;
-    sessionStorage.setItem(modeKey(al), b.dataset.m);
+  const avail = {};
+  const setModeUi = langControl("pmode", () => mode || "sub", (v) => {
+    const reload = isPl(v) !== isPl(mode);
+    sessionStorage.setItem(modeKey(al), v);
     startAt = video.currentTime || 0;
-    mode = b.dataset.m;
-    setModeUi();
+    mode = v;
     load();
-  }));
+    if (reload) api(`anime/${al}/episodes?mode=${mode}`).then((r) => { eps = r.episodes; renderNav(); }).catch(() => {});
+  }, avail);
+  checkLangs(al, ep, avail, setModeUi);
 
   // phones: rotating to landscape goes fullscreen, and fullscreen locks landscape
   const fsEl = () => document.fullscreenElement || document.webkitFullscreenElement;
@@ -563,8 +626,7 @@ async function pageWatch(al, ep) {
       $("#source").innerHTML = s.options.map((o) => `<option value="${o.i}" ${o.i === s.selected ? "selected" : ""}>${esc(o.label)}</option>`).join("");
       attach(s);
     } catch (e) {
-      const other = MODES[mode === "sub" ? "dub" : "sub"];
-      say(`${esc(e.message)}<br>Try ${esc(other)}${$("#source").options.length > 1 ? " or another player" : ""}.`);
+      say(`${esc(e.message)}<br>Choose other audio or subtitles${$("#source").options.length > 1 ? ", or another player" : ""}.`);
     }
   };
   $("#source").onchange = () => { startAt = video.currentTime || 0; load($("#source").value); };
@@ -620,7 +682,7 @@ async function pageWatch(al, ep) {
   // metadata, resume position and the episode list, alongside the stream
   api("anime/" + al).then((d) => {
     meta = d.media;
-    if (!mode) mode = d.settings.mode;
+    if (!mode) { mode = fixMode(d.settings.mode) || "sub"; setModeUi(); }
     watched = new Set(d.watched);
     $("#ptitle").textContent = titleOf(meta);
     $("#psub").textContent = `Episode ${ep}`;
@@ -683,7 +745,7 @@ async function pageSettings() {
     ? [["auto", "Automatic (mpv)"], ["mpv", "mpv-android"], ["vlc", "VLC for Android"]]
     : [["auto", "Automatic"], ["mpv", "mpv"], ["vlc", "VLC"], ["iina", "IINA"], ["syncplay", "Syncplay"]];
   $("#set").innerHTML = `<div class="settings">
-      <div class="setting"><div class="label">Language<small>Japanese with English subtitles, the English dub, or Polish (beta): Polish subtitles or dubbing gathered from several sites, not for every anime.${s.ytdlp ? "" : " Polish needs yt-dlp."}</small></div>${modeSwitch("s-mode", s.mode)}</div>
+      <div class="setting"><div class="label">Audio and subtitles<small>What plays first. Each anime page shows what an episode has; Polish (beta) is gathered from several sites and is not there for every anime.${s.ytdlp ? "" : " Polish needs yt-dlp."}</small></div>${langSwitch("s-mode")}</div>
       <div class="setting"><label class="label" for="s-q">Quality<small>The closest available is used.</small></label>
         <select class="sel" id="s-q" name="quality">${[["best", "Best"], ["1080", "1080p"], ["720", "720p"], ["480", "480p"], ["360", "360p"], ["worst", "Lowest"]].map(([v, l]) => opt(v, s.quality, l)).join("")}</select></div>
       <div class="setting"><label class="label" for="s-p">Player app<small>For “Open in the player app” and the terminal.</small></label>
@@ -697,10 +759,8 @@ async function pageSettings() {
   const saveSetting = async (k, v) => {
     try { await api("settings", { json: { [k]: v } }); toast("Saved"); } catch (e) { toast(e.message, true); }
   };
-  $$("#s-mode button").forEach((b) => (b.onclick = () => {
-    $$("#s-mode button").forEach((x) => x.setAttribute("aria-pressed", String(x === b)));
-    saveSetting("mode", b.dataset.m);
-  }));
+  let smode = fixMode(s.mode) || "sub";
+  langControl("s-mode", () => smode, (v) => { smode = v; saveSetting("mode", v); }, null);
   $$("#set select").forEach((el) => (el.onchange = () => saveSetting(el.name, el.value)));
   $("#s-skip").onchange = (e) => saveSetting("skip", e.target.checked ? "1" : "0");
   $("#s-dl").onchange = (e) => saveSetting("download_dir", e.target.value.trim());

@@ -23,7 +23,7 @@
 # Parts adapted from ani-cli (https://github.com/pystardust/ani-cli), GPL-3.0.
 
 # shellcheck disable=SC2034,SC2154 # variables used by the functions loaded from ani-cli
-version_number="1.5.1"
+version_number="1.6.0"
 repo="nazwasadfh/anime"
 repo_raw="${ANIME_RAW:-https://raw.githubusercontent.com/$repo/main}"
 
@@ -97,10 +97,10 @@ load_config() {
         _k="${_line%%=*}" _v="${_line#*=}"
         case "$_k" in *[!a-z_]* | '') continue ;; esac
         # 1.3: OglądajAnime was a source; Polish is a language now
-        [ "$_k" = source ] && [ "$_v" = oa ] && cfg_mode=pl
+        [ "$_k" = source ] && [ "$_v" = oa ] && cfg_mode=plsub
         case " $config_keys " in *" $_k "*) eval "cfg_$_k=\$_v" ;; esac
     done <"$config_file"
-    case "$cfg_mode" in sub | dub | pl) ;; *) cfg_mode=sub ;; esac
+    case "$cfg_mode" in sub | dub | plsub | pldub) ;; pl) cfg_mode=plsub ;; *) cfg_mode=sub ;; esac
 }
 
 save_config() {
@@ -120,7 +120,7 @@ env_skip="${ANI_CLI_SKIP_INTRO:-}" env_menu="${ANI_CLI_MENU:-}" env_dl="${ANI_CL
 
 apply_env() {
     ANI_CLI_MODE="$(mode_now)"
-    [ "$ANI_CLI_MODE" = pl ] && ANI_CLI_MODE=sub # Polish is played by anime itself
+    is_pl "$ANI_CLI_MODE" && ANI_CLI_MODE=sub # Polish is played by anime itself
     ANI_CLI_QUALITY="${env_quality:-$cfg_quality}"
     ANI_CLI_SKIP_INTRO="${env_skip:-$cfg_skip}"
     ANI_CLI_MENU="${env_menu:-$cfg_menu}"
@@ -239,7 +239,8 @@ download_menu() {
 settings_menu() {
     while :; do
         _c="$(printf "%s\n" \
-            "Language:          $(mode_name "$cfg_mode")" \
+            "Audio:             $(audio_name "$cfg_mode")" \
+            "Subtitles:         $(subs_name "$cfg_mode")" \
             "Quality:           $cfg_quality" \
             "Player:            $cfg_player" \
             "Skip intro:        $(onoff "$cfg_skip") (needs ani-skip)" \
@@ -250,11 +251,21 @@ settings_menu() {
             "Open the web browser automatically: $(onoff "$cfg_open")" \
             "Back" | pick "Settings>" "Saved in $config_file")" || return 0
         case "$_c" in
-            Language*)
-                _v="$(printf "%s\n" "sub  Japanese audio with English subtitles" "dub  English dub" \
-                    "pl  Polish (beta): Polish subtitles or dubbing from several sites, needs yt-dlp" | pick "Language>")" &&
-                    cfg_mode="${_v%% *}"
-                [ "$cfg_mode" = pl ] && ! command -v yt-dlp >/dev/null && warn "Polish needs yt-dlp: https://github.com/yt-dlp/yt-dlp"
+            Audio*)
+                _v="$(printf "%s\n" "Japanese" "English" "Polish (beta): dubbing or voice-over, older series mostly" |
+                    pick "Audio>")" || continue
+                case "$_v" in
+                    Japanese) is_pl "$cfg_mode" && cfg_mode=plsub || cfg_mode=sub ;;
+                    English) cfg_mode=dub ;;
+                    Polish*) cfg_mode=pldub ;;
+                esac
+                ;;
+            Subtitles*)
+                case "$cfg_mode" in
+                    dub | pldub) warn "$(audio_name "$cfg_mode") audio has no subtitles: choose Japanese audio first." ;;
+                    *) _v="$(printf "%s\n" "English" "Polish (beta)" | pick "Subtitles>")" &&
+                        case "$_v" in English) cfg_mode=sub ;; *) cfg_mode=plsub ;; esac ;;
+                esac
                 ;;
             Quality*) _v="$(printf "%s\n" best 1080 720 480 360 worst | pick "Quality>")" && cfg_quality="$_v" ;;
             Player*)
@@ -304,13 +315,13 @@ main_menu() {
         case "$_c" in
             Search*)
                 _q="$(ask "Search anime:")" && [ -n "$_q" ] || continue
-                if [ "$(mode_now)" = pl ]; then
+                if is_pl "$(mode_now)"; then
                     pl_search "$_q" && pl_watch "$pl_mal" "$pl_title" ""
                 else
                     run_ani "$_q"
                 fi
                 ;;
-            Continue*) if [ "$(mode_now)" = pl ]; then pl_continue; else run_ani -c; fi ;;
+            Continue*) if is_pl "$(mode_now)"; then pl_continue; else run_ani -c; fi ;;
             History) history_menu ;;
             *web*) start_web ;;
             Download*) download_menu ;;
@@ -457,12 +468,17 @@ api() {
 
 pl_history="${XDG_STATE_HOME:-$HOME/.local/state}/anime/pl-history" # episode TAB MAL id TAB title
 
+# a mode is audio and subtitles: sub (Japanese, English subtitles), dub (English),
+# plsub (Japanese, Polish subtitles), pldub (Polish dubbing or voice-over)
 mode_now() { printf "%s" "${env_mode:-$cfg_mode}"; }
+is_pl() { case "$1" in plsub | pldub) return 0 ;; esac; return 1; }
+pl_audio() { [ "$1" = pldub ] && echo dub || echo sub; }
+audio_name() { case "$1" in dub) echo English ;; pldub) echo "Polish (beta)" ;; *) echo Japanese ;; esac; }
+subs_name() { case "$1" in sub) echo English ;; plsub) echo "Polish (beta)" ;; *) echo "none" ;; esac; }
 mode_name() {
     case "$1" in
-        dub) printf "English dub" ;;
-        pl) printf "Polish (beta)" ;;
-        *) printf "Japanese" ;;
+        dub | pldub) printf "%s audio" "$(audio_name "$1")" ;;
+        *) printf "%s audio, %s subtitles" "$(audio_name "$1")" "$(subs_name "$1")" ;;
     esac
 }
 
@@ -520,7 +536,7 @@ pl_watch() {
         fi
         printf "%s\n" "$_eps" | grep -qxF "$_ep" || { warn "There is no episode $_ep"; _ep=""; continue; }
         msg "Looking for a Polish player for episode $_ep"
-        if _s="$(pl_py stream "$1" "$_ep" "${env_quality:-$cfg_quality}")"; then
+        if _s="$(pl_py stream "$1" "$_ep" "${env_quality:-$cfg_quality}" "$(pl_audio "$(mode_now)")")"; then
             msg "Episode $_ep: $(printf "%s" "$_s" | cut -f 4)"
             pl_launch "$(printf "%s" "$_s" | cut -f 1)" "$(printf "%s" "$_s" | cut -f 2)" \
                 "$(printf "%s" "$_s" | cut -f 3)" "$2 - episode $_ep"
@@ -655,8 +671,9 @@ help_info() {
       -m, --menu              Show the menu
           --settings          Change the settings
       -H, --history           Watched series
-          --sub | --dub       Japanese (subtitles) or English dub for this run
-          --pl                Polish (beta) for this run: Polish subtitles or dubbing
+          --sub | --dub       Japanese audio with English subtitles, or English audio, for this run
+          --pl                Japanese audio with Polish subtitles (beta) for this run
+          --pl-dub            Polish dubbing or voice-over (beta) for this run
       -U, --update            Update anime and ani-cli
           --check             Check that the web browser works with this ani-cli
       -V, --version
@@ -711,7 +728,8 @@ for _arg in "$@"; do
         -H | --history) action=history ;;
         --sub) env_mode=sub ;;
         --dub) env_mode=dub ;;
-        --pl | --oa) env_mode=pl ;;
+        --pl | --oa) env_mode=plsub ;;
+        --pl-dub) env_mode=pldub ;;
         -U | --update) action=update ;;
         --check) action=check ;;
         -V | --version) action=version ;;
@@ -759,7 +777,7 @@ case "$action" in
     history) set_menu && history_menu ;;
     menu) set_menu && main_menu ;;
     *)
-        if [ "$(mode_now)" = pl ]; then
+        if is_pl "$(mode_now)"; then
             set_menu && pl_cli "$@"
         else
             run_ani "$@"

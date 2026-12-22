@@ -18,7 +18,7 @@ Used by the web server (import) and by the `anime` script:
     pl.py search <query>               MyAnimeList id TAB title TAB episodes
     pl.py episodes <mal id>            episode numbers
     pl.py players <mal id> <episode>   source TAB host TAB group TAB url
-    pl.py stream <mal id> <episode> [quality] [pick]
+    pl.py stream <mal id> <episode> [quality] [sub|dub] [pick]
                                        url TAB referer TAB user agent TAB label
 
 Python standard library only; yt-dlp is needed to play.
@@ -428,21 +428,25 @@ def extract(url, quality="best"):
             "origin": "", "hls": "m3u8" in proto or path.endswith(".m3u8"), "dash": "dash" in proto or ".mpd" in path}
 
 
-def stream(show, num, quality="best", pick=None, tries=5, web=False):
-    """the first player that works: (link, players, index)
+def wanted(p, audio):
+    """audio: sub = Japanese audio with Polish subtitles; dub = Polish audio (dubbing or voice-over)"""
+    return (p.get("audio") in ("dub", "lektor")) == (audio == "dub")
 
-    web: a browser plays it, so DASH only when nothing else works"""
-    ps = players(show, num)
+
+def stream(show, num, quality="best", pick=None, tries=5, audio="sub", found=None):
+    """the first player that works: (link, players, index); found: players(show, num) already"""
+    ps = [p for p in (players(show, num) if found is None else found) if wanted(p, audio)]
+    kind = "Polish dub" if audio == "dub" else "Polish subtitles"
     if not ps:
-        if show.skipped:
+        if show.skipped and audio == "sub":
             raise PLError(f"Episode {num} has Polish players only on {', '.join(sorted(show.skipped))}, "
                           "which do not work (sibnet blocks everyone outside Russia, filemoon needs a browser, "
                           "mega cannot be streamed)", 404)
-        raise PLError(f"No Polish version of episode {num} was found", 404)
+        raise PLError(f"No {kind} was found for episode {num}", 404)
     if pick is not None and not 0 <= pick < len(ps):
         raise PLError("No such player", 400)
     order = [pick] if pick is not None else list(range(min(tries, len(ps))))
-    errors, dash = [], None
+    errors = []
     for i in order:
         try:
             link = dict(extract(ps[i]["url"], quality), label=label(ps[i]))
@@ -450,8 +454,6 @@ def stream(show, num, quality="best", pick=None, tries=5, web=False):
             errors.append(f"{ps[i]['host']}: {str(e)[:90]}")
             continue
         return link, ps, i
-    if dash:
-        return dash
     raise PLError("No player worked. " + "; ".join(errors), 502)
 
 
@@ -472,8 +474,9 @@ def main(argv):
             for p in players(anilist_show(args[0]), args[1]):
                 print("\t".join([p["source"], p["host"], p["group"], p["url"]]))
         elif cmd == "stream" and len(args) >= 2:
-            pick = int(args[3]) if len(args) > 3 and args[3].isdigit() else None
-            link, _, _ = stream(anilist_show(args[0]), args[1], args[2] if len(args) > 2 else "best", pick)
+            audio = args[3] if len(args) > 3 and args[3] in ("sub", "dub") else "sub"
+            pick = int(args[4]) if len(args) > 4 and args[4].isdigit() else None
+            link, _, _ = stream(anilist_show(args[0]), args[1], args[2] if len(args) > 2 else "best", pick, audio=audio)
             print("\t".join([link["video"], link["referer"], link["user_agent"], link["label"]]))
         else:
             print(__doc__.strip(), file=sys.stderr)

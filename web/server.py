@@ -27,6 +27,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import webbrowser
+from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -47,7 +48,13 @@ HISTFILE = os.path.join(HIST_DIR, "ani-hsts")
 
 CONFIG_DEFAULTS = {"mode": "sub", "quality": "best", "player": "auto", "skip": "0", "menu": "fzf",
                    "download_dir": "", "port": "8686", "host": "127.0.0.1", "open": "1"}
-MODES = ("sub", "dub", "pl")
+# audio and subtitles: sub = Japanese + English subtitles, dub = English, plsub = Japanese +
+# Polish subtitles, pldub = Polish (dubbing or voice-over)
+MODES = ("sub", "dub", "plsub", "pldub")
+
+
+def pl_audio(mode):
+    return {"plsub": "sub", "pldub": "dub"}.get(mode)
 
 
 TERMUX = bool(os.environ.get("TERMUX_VERSION")) or "/com.termux/" in os.environ.get("PREFIX", "")
@@ -159,9 +166,11 @@ def read_config():
                     if k in cfg:
                         cfg[k] = v
                     elif k == "source" and v == "oa":
-                        cfg["mode"] = "pl"  # 1.3: OglądajAnime was a source; Polish is a language now
+                        cfg["mode"] = "plsub"  # 1.3: OglądajAnime was a source; Polish is a language now
     except OSError:
         pass
+    if cfg["mode"] == "pl":
+        cfg["mode"] = "plsub"  # 1.4
     if cfg["mode"] not in MODES:
         cfg["mode"] = "sub"
     return cfg
@@ -193,6 +202,29 @@ def pl_show(al, meta=None):
     t = m.get("title") or {}
     count = m.get("episodes") or ((m.get("nextAiringEpisode") or {}).get("episode", 1) - 1)
     return pl.Show(m.get("idMal"), [t.get("romaji"), t.get("english")] + (m.get("synonyms") or [])[:3], count)
+
+
+def pl_players(al, ep):
+    key = f"plp:{al}:{ep}"
+    hit = cache.get(key)
+    if hit is None:
+        show = pl_show(al)
+        hit = cache.put(key, (show, pl_call(pl.players, show, ep)), 900)
+    return hit
+
+
+def ani_links(aid, ep, mode):
+    key = f"links:{aid}:{ep}:{mode}"
+    links = cache.get(key)
+    if links is None:
+        try:
+            links = parse_links(run_api("links", aid, ep, mode, timeout=90))
+        except ApiError as e:
+            if "No sources found" not in str(e):
+                raise
+            links = []
+        links = cache.put(key, links, 300)
+    return links
 
 
 def pl_episodes(al):
@@ -691,7 +723,7 @@ class Handler(BaseHTTPRequestHandler):
                         "history": next((h for h in read_history() if str(h["al"]) == al), None),
                         "settings": read_config()}
             if sub == "episodes" and method == "GET":
-                if (q.get("mode") or read_config()["mode"]) == "pl":
+                if pl_audio(q.get("mode") or read_config()["mode"]):
                     return {"episodes": pl_episodes(al)}
                 aid = resolve(al)
                 return {"episodes": episodes(aid), "id": aid}
@@ -715,8 +747,10 @@ class Handler(BaseHTTPRequestHandler):
             if not al.isdigit() or not ep:
                 raise ApiError("al and ep are required", 400)
             cfg = read_config()
-            if (b.get("mode") or cfg["mode"]) == "pl":
-                link, _, _ = pl_call(pl.stream, pl_show(al), ep, b.get("quality") or cfg["quality"])
+            if pl_audio(b.get("mode") or cfg["mode"]):
+                show, found = pl_players(al, ep)
+                link, _, _ = pl_call(pl.stream, show, ep, b.get("quality") or cfg["quality"],
+                                     audio=pl_audio(b.get("mode") or cfg["mode"]), found=found)
                 run_api("play-url", link["video"], link["referer"], link["user_agent"],
                         f"{title_of(al, media_detail(al))} - episode {ep}", timeout=60)
                 mark_watched(al, ep)
@@ -728,6 +762,27 @@ class Handler(BaseHTTPRequestHandler):
 
         if name == "stream" and method == "GET":
             return self.stream(q)
+
+        if name == "languages" and method == "GET":
+            # which audio and subtitles an episode has: "base" (ani-cli) or "pl"
+            al, ep = q.get("al", ""), q.get("ep", "")
+            if not al.isdigit() or not ep:
+                raise ApiError("al and ep are required", 400)
+            if q.get("which") == "pl":
+                try:
+                    _, found = pl_players(al, ep)
+                except ApiError:
+                    found = []
+                return {"plsub": any(pl.wanted(p, "sub") for p in found), "pldub": any(pl.wanted(p, "dub") for p in found)}
+            # null: could not tell (no network, ani-cli failed), so it stays clickable
+            def has(m):
+                try:
+                    return bool(ani_links(resolve(al), ep, m))
+                except ApiError as e:
+                    return False if "not found" in str(e) else None
+            with ThreadPoolExecutor(2) as ex:
+                sub, dub = ex.map(has, ("sub", "dub"))
+            return {"sub": sub, "dub": dub}
 
         if name == "progress" and method == "POST":
             b = self.body_json()
@@ -813,13 +868,10 @@ class Handler(BaseHTTPRequestHandler):
             raise ApiError("al and ep are required", 400)
         cfg = read_config()
         mode = q.get("mode") or cfg["mode"]
-        if mode == "pl":
-            return self.pl_stream(q, al, ep, cfg)
+        if pl_audio(mode):
+            return self.pl_stream(q, al, ep, cfg, mode)
         aid = resolve(al)
-        key = f"links:{aid}:{ep}:{mode}"
-        links = cache.get(key)
-        if links is None:
-            links = cache.put(key, parse_links(run_api("links", aid, ep, mode, timeout=90)), 300)
+        links = ani_links(aid, ep, mode)
         if not links:
             raise ApiError(f"No {mode} sources for episode {ep}", 404)
         if q.get("pick", "").isdigit() and int(q["pick"]) < len(links):
@@ -843,17 +895,18 @@ class Handler(BaseHTTPRequestHandler):
                             for i, l in enumerate(links)],
                 "selected": links.index(link)}
 
-    def pl_stream(self, q, al, ep, cfg):
+    def pl_stream(self, q, al, ep, cfg, mode):
         quality = q.get("quality") or cfg["quality"]
         pick = int(q["pick"]) if q.get("pick", "").isdigit() else None
-        key = f"pllink:{al}:{ep}:{quality}:{pick}"
+        key = f"pllink:{al}:{ep}:{quality}:{pick}:{mode}"
         hit = cache.get(key)
         if hit is None:
-            hit = cache.put(key, pl_call(pl.stream, pl_show(al), ep, quality, pick, web=True), 600)
+            show, found = pl_players(al, ep)
+            hit = cache.put(key, pl_call(pl.stream, show, ep, quality, pick, audio=pl_audio(mode), found=found), 600)
         link, found, i = hit
         src = (dash_url if link["dash"] else proxy_url)(link["video"], link["referer"], link.get("origin", ""))
         return {"src": src, "hls": link["hls"], "dash": link["dash"],
-                "subs": "", "mode": "pl",
+                "subs": "", "mode": mode,
                 "title": title_of(al, media_detail(al)),
                 "options": [{"i": n, "label": pl.label(p)} for n, p in enumerate(found)], "selected": i}
 
