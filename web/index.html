@@ -27,32 +27,27 @@
   <symbol id="i-close" viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></symbol>
   <symbol id="i-prev" viewBox="0 0 24 24"><path d="m14.5 6-6 6 6 6"/></symbol>
   <symbol id="i-next" viewBox="0 0 24 24"><path d="m9.5 6 6 6-6 6"/></symbol>
+  <symbol id="i-menu" viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h16"/></symbol>
   <symbol id="i-back" viewBox="0 0 24 24"><path d="M19 12H6m5-6-6 6 6 6"/></symbol>
 </svg>
 
 <header class="topbar">
+  <button type="button" class="menu-btn" id="menu-btn" aria-label="Menu" aria-controls="sidebar" aria-expanded="false"><svg class="ic" aria-hidden="true"><use href="#i-menu"/></svg></button>
   <a class="wordmark" href="#/">anime</a>
-  <nav class="topnav" aria-label="Main">
-    <a href="#/" data-nav="home">Home</a>
-    <a href="#/browse" data-nav="browse">Browse</a>
-    <a href="#/history" data-nav="history">History</a>
-    <a href="#/settings" data-nav="settings">Settings</a>
-  </nav>
-  <form class="topsearch" id="search-form" role="search">
-    <svg class="ic" aria-hidden="true"><use href="#i-search"/></svg>
-    <input id="search-input" type="search" placeholder="Search" autocomplete="off" enterkeyhint="search" aria-label="Search anime">
-  </form>
 </header>
 
-<main id="view" tabindex="-1"></main>
+<aside class="sidebar" id="sidebar">
+  <nav aria-label="Main">
+    <a href="#/" data-nav="home" title="Home"><svg class="ic" aria-hidden="true"><use href="#i-home"/></svg><span>Home</span></a>
+    <a href="#/search" data-nav="search" title="Search"><svg class="ic" aria-hidden="true"><use href="#i-search"/></svg><span>Search</span></a>
+    <a href="#/browse" data-nav="browse" title="Browse"><svg class="ic" aria-hidden="true"><use href="#i-browse"/></svg><span>Browse</span></a>
+    <a href="#/history" data-nav="history" title="History"><svg class="ic" aria-hidden="true"><use href="#i-history"/></svg><span>History</span></a>
+    <a href="#/settings" data-nav="settings" title="Settings"><svg class="ic" aria-hidden="true"><use href="#i-settings"/></svg><span>Settings</span></a>
+  </nav>
+</aside>
+<div class="scrim" id="scrim" hidden></div>
 
-<nav class="tabbar" aria-label="Main">
-  <a href="#/" data-nav="home"><svg class="ic" aria-hidden="true"><use href="#i-home"/></svg><span>Home</span></a>
-  <a href="#/browse" data-nav="browse"><svg class="ic" aria-hidden="true"><use href="#i-browse"/></svg><span>Browse</span></a>
-  <a href="#/search" data-nav="search"><svg class="ic" aria-hidden="true"><use href="#i-search"/></svg><span>Search</span></a>
-  <a href="#/history" data-nav="history"><svg class="ic" aria-hidden="true"><use href="#i-history"/></svg><span>History</span></a>
-  <a href="#/settings" data-nav="settings"><svg class="ic" aria-hidden="true"><use href="#i-settings"/></svg><span>Settings</span></a>
-</nav>
+<main id="view" tabindex="-1"></main>
 
 <div id="toast" role="status" aria-live="polite"></div>
 <script src="/vendor/hls.min.js" defer></script>

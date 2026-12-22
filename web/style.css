@@ -18,7 +18,6 @@
   --gap: 12px;
   --r-sm: 4px;
   --r: 6px;
-  --tab-h: 56px;
   --top-h: 52px;
   --safe-b: env(safe-area-inset-bottom, 0px);
   --safe-l: env(safe-area-inset-left, 0px);
@@ -76,28 +75,37 @@ h1, h2, h3, p { margin: 0; }
   border-bottom: 1px solid color-mix(in srgb, var(--line) 50%, transparent);
 }
 .wordmark { display: inline-flex; align-items: center; min-height: 44px; font-weight: 750; font-size: var(--fs-l); letter-spacing: -0.02em; }
-.topnav, .topsearch { display: none; }
+.menu-btn { display: grid; place-items: center; width: 44px; height: 44px; margin-left: -10px; border: 0; background: none; color: var(--text); border-radius: var(--r); cursor: pointer; }
+.menu-btn:hover { background: var(--ink-2); }
+.topbar { gap: 8px; }
 
-.tabbar {
-  position: fixed; left: 0; right: 0; bottom: 0; z-index: 30;
-  display: grid; grid-template-columns: repeat(5, 1fr);
-  height: calc(var(--tab-h) + var(--safe-b));
-  padding: 0 var(--safe-r) var(--safe-b) var(--safe-l);
-  background: color-mix(in srgb, var(--ink-1) 94%, transparent);
-  -webkit-backdrop-filter: saturate(140%) blur(12px);
-  backdrop-filter: saturate(140%) blur(12px);
-  border-top: 1px solid var(--line);
+/* the sidebar: a drawer on phones, a column that folds to icons on wide screens */
+.sidebar {
+  position: fixed; z-index: 40; left: 0; top: 0; bottom: 0; width: min(272px, 82vw);
+  padding: calc(var(--top-h) + var(--safe-t) + 8px) 10px calc(16px + var(--safe-b)) calc(10px + var(--safe-l));
+  background: var(--ink-1); border-right: 1px solid var(--line);
+  transform: translateX(-100%); transition: transform 0.22s ease, width 0.18s ease; visibility: hidden;
+  overflow-y: auto;
 }
-.tabbar a {
-  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px;
-  color: var(--text-3); font-size: 11px; font-weight: 550; min-height: 48px;
+.nav-open .sidebar { transform: none; visibility: visible; }
+.sidebar nav { display: grid; gap: 2px; }
+.sidebar a {
+  display: flex; align-items: center; gap: 14px; min-height: 46px; padding: 0 12px; border-radius: var(--r);
+  color: var(--text-2); font-weight: 550; white-space: nowrap; overflow: hidden;
 }
-.tabbar a.active { color: var(--text); }
-.tabbar a.active .ic { stroke: var(--signal); }
+.sidebar a:hover { color: var(--text); background: var(--ink-2); }
+.sidebar a.active { color: var(--text); background: var(--ink-2); }
+.sidebar a.active .ic { stroke: var(--signal); }
+.scrim { position: fixed; inset: 0; z-index: 35; background: rgb(0 0 0 / 0.5); }
+.nav-open .topbar { z-index: 45; }
+@media (prefers-reduced-motion: reduce) { .sidebar, main { transition: none !important; } }
+
+.home-search { padding: 12px calc(var(--pad) + var(--safe-r)) 4px calc(var(--pad) + var(--safe-l)); }
+.home-search .searchbox { max-width: 640px; }
 
 main {
   min-height: calc(100dvh - var(--top-h));
-  padding-bottom: calc(var(--tab-h) + var(--safe-b) + 24px);
+  padding-bottom: calc(var(--safe-b) + 32px);
 }
 .page { padding: 20px calc(var(--pad) + var(--safe-r)) 0 calc(var(--pad) + var(--safe-l)); }
 .page-title { font-size: var(--fs-xl); font-weight: 700; letter-spacing: -0.015em; margin-bottom: 16px; }
@@ -339,7 +347,7 @@ code { font-size: .92em; color: var(--text); }
 
 #toast {
   position: fixed; z-index: 40; left: 50%; transform: translateX(-50%);
-  bottom: calc(var(--tab-h) + var(--safe-b) + 12px);
+  bottom: calc(var(--safe-b) + 16px);
   max-width: min(92vw, 480px); padding: 12px 16px; border-radius: var(--r);
   background: var(--text); color: var(--ink-0); font-size: var(--fs-s); font-weight: 550;
   opacity: 0; pointer-events: none; transition: opacity .15s ease;
@@ -363,17 +371,15 @@ code { font-size: .92em; color: var(--text); }
 
 @media (min-width: 900px) {
   :root { --pad: 40px; --top-h: 60px; }
-  .tabbar { display: none; }
   main { padding-bottom: 48px; }
   #toast { bottom: 24px; }
-  .topnav { display: flex; gap: 4px; }
-  .topnav a { padding: 8px 12px; border-radius: var(--r); color: var(--text-2); font-weight: 550; font-size: var(--fs-s); }
-  .topnav a:hover { color: var(--text); }
-  .topnav a.active { color: var(--text); background: var(--ink-2); }
-  .topsearch { display: block; position: relative; margin-left: auto; width: 300px; }
-  .topsearch .ic { position: absolute; left: 10px; top: 50%; transform: translateY(-50%); width: 18px; height: 18px; color: var(--text-3); }
-  .topsearch input { width: 100%; height: 38px; padding: 0 12px 0 36px; border-radius: var(--r); border: 1px solid var(--line); background: var(--ink-1); }
-  .topsearch input:focus { border-color: var(--text-3); }
+  /* always there; the menu button folds it to icons */
+  .sidebar { top: calc(var(--top-h) + var(--safe-t)); width: 220px; padding-top: 12px; transform: none; visibility: visible; z-index: 20; }
+  .nav-mini .sidebar { width: 68px; }
+  .nav-mini .sidebar span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
+  main { margin-left: 220px; transition: margin-left 0.18s ease; }
+  .nav-mini main { margin-left: 68px; }
+  .scrim { display: none; }
 
   .feature { display: grid; }
   .feature-art, .feature::before { aspect-ratio: auto; height: min(56vh, 520px); }

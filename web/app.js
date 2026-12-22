@@ -113,8 +113,22 @@ const skeletonShelf = () => shelf("", Array(8).fill(`<div><div class="art skel">
 
 // --- home -------------------------------------------------------------------
 
+const homeSearch = () => `<div class="home-search"><form class="searchbox" id="home-search" role="search">${icon("search")}
+  <input type="search" name="q" placeholder="Search anime" autocomplete="off" enterkeyhint="search" aria-label="Search anime"></form></div>`;
+
+function wireHomeSearch() {
+  const f = $("#home-search");
+  if (!f) return;
+  f.onsubmit = (e) => {
+    e.preventDefault();
+    const v = f.q.value.trim();
+    if (v) location.hash = "#/search?q=" + encodeURIComponent(v);
+  };
+}
+
 async function pageHome() {
-  view.innerHTML = `<div class="feature"><div class="feature-art"></div></div>${skeletonShelf()}${skeletonShelf()}`;
+  view.innerHTML = `${homeSearch()}<div class="feature"><div class="feature-art"></div></div>${skeletonShelf()}${skeletonShelf()}`;
+  wireHomeSearch();
   let data;
   try {
     data = await api("home");
@@ -124,7 +138,8 @@ async function pageHome() {
     return;
   }
   const f = data.rows[0].items.find((m) => m.bannerImage);
-  let html = "";
+  const typed = $("#home-search input")?.value || "";
+  let html = homeSearch();
   if (f) {
     html += `<section class="feature">
       <div class="feature-art" style="background-image:url('${esc(f.bannerImage)}')"></div>
@@ -139,6 +154,8 @@ async function pageHome() {
   const more = { trending: "sort=TRENDING_DESC", season: "sort=POPULARITY_DESC&year=" + new Date().getFullYear(), popular: "sort=POPULARITY_DESC", top: "sort=SCORE_DESC" };
   for (const r of data.rows) html += shelf(r.title, r.items.map((m) => card(m)).join(""), { more: "#/browse?" + more[r.key] });
   view.innerHTML = html;
+  $("#home-search input").value = typed;
+  wireHomeSearch();
   wireContinue();
 }
 
@@ -163,7 +180,6 @@ async function pageSearch() {
     if (!isPhone() || !("ontouchstart" in window)) input.focus();
     return;
   }
-  $("#search-input").value = q;
   $("#results").innerHTML = spinner();
   try {
     const { items } = await api("search?q=" + encodeURIComponent(q));
@@ -782,7 +798,7 @@ function router() {
   if (cleanup) { try { cleanup(); } catch { /* ignore */ } cleanup = null; }
   const h = location.hash || "#/";
   document.title = "anime";
-  if (!h.startsWith("#/search")) $("#search-input").value = "";
+  setNav(false);
   for (const [re, fn, nav] of routes) {
     const m = re.exec(h);
     if (!m) continue;
@@ -798,16 +814,31 @@ function router() {
   view.innerHTML = `<div class="page"><div class="empty">This page does not exist. <a class="link" href="#/">Go to Home</a></div></div>`;
 }
 
-$("#search-form").addEventListener("submit", (e) => {
-  e.preventDefault();
-  const q = $("#search-input").value.trim();
-  if (q) location.hash = "#/search?q=" + encodeURIComponent(q);
-});
+// the sidebar: a drawer on phones; on wide screens the button folds it to icons
+const wide = matchMedia("(min-width: 900px)");
+function setNav(open) {
+  document.body.classList.toggle("nav-open", open && !wide.matches);
+  $("#scrim").hidden = !(open && !wide.matches);
+  $("#menu-btn").setAttribute("aria-expanded", String(wide.matches ? !document.body.classList.contains("nav-mini") : open));
+}
+document.body.classList.toggle("nav-mini", localStorage.getItem("nav-mini") === "1");
+$("#menu-btn").onclick = () => {
+  if (wide.matches) {
+    const mini = document.body.classList.toggle("nav-mini");
+    localStorage.setItem("nav-mini", mini ? "1" : "0");
+    setNav(false);
+  } else setNav(!document.body.classList.contains("nav-open"));
+};
+$("#scrim").onclick = () => setNav(false);
+$$("#sidebar a").forEach((a) => (a.onclick = () => setNav(false)));
+wide.addEventListener("change", () => setNav(false));
 document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape" && document.body.classList.contains("nav-open")) { setNav(false); $("#menu-btn").focus(); return; }
   if (e.key !== "/" || e.target.closest("input,select,textarea")) return;
   e.preventDefault();
-  if (isPhone()) location.hash = "#/search";
-  else $("#search-input").focus();
+  const box = $("#home-search input, #page-search input");
+  if (box) box.focus();
+  else location.hash = "#/search";
 });
 window.addEventListener("hashchange", router);
 router();
