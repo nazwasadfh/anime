@@ -117,7 +117,8 @@ No Polish site hosts the videos itself; they link players on cda.pl, vk, Dailymo
 sibnet, filemoon and others. `anime` gathers those players from several places and
 plays the first that works. Most hosts are read with yt-dlp; voe, veev, vidara,
 bigwarp/savefiles and streamwish are read by `anime` itself (yt-dlp does not support
-them). Filemoon is skipped: it asks for a proof-of-work and browser checks.
+them). Filemoon is skipped (it asks for a proof-of-work and browser checks), and so is
+sibnet: it refuses every connection from outside Russia.
 
 Where the players come from:
 

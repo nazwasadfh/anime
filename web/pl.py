@@ -50,8 +50,9 @@ YOUTUBE = os.environ.get("ANIME_PL_YOUTUBE", "1") != "0"
 # hosts in the order to try them; mega cannot be streamed
 HOSTS = ["cda", "dailymotion", "vk", "sibnet", "rumble", "ok.ru", "voe", "vidara", "savefiles", "veev",
          "streamwish", "packed", "mp4upload", "streamtape", "lulustream", "gdrive", "youtube"]
-# mega cannot be streamed; filemoon asks for a proof-of-work and browser checks
-SKIP = ("mega", "filemoon")
+# mega cannot be streamed; filemoon asks for a proof-of-work and browser checks;
+# sibnet refuses everyone outside Russia ("forbidden by administrative rules")
+SKIP = ("mega", "filemoon", "sibnet")
 JUNK = re.compile(r"zwiastun|trailer|teaser|\bamv\b|opening|ending|\bop\b|\bed\b|reakcj|recenzj|podcast|"
                   r"review|reaction|\bpv\b|promo|shorts|\bost\b|cover|edit\b|fandub|parod|tutorial|piano|omówieni|omowieni|"
                   r"\bminut|gameplay|let.?s play|walkthrough|playthrough|nuzlocke|\bgra\b|\bgry\b|\brecap|streszcz", re.I)
@@ -107,6 +108,7 @@ class Show:
                 seen.add(norm(t))
                 self.titles.append(t)
         self.count = int(count or 0)
+        self.skipped = set()  # hosts of players that cannot be played
 
     @property
     def name(self):
@@ -203,6 +205,7 @@ def docchi_players(show, num):
             url = f"https://www.cda.pl/video/{m.group(1)}"
         host = host_of(url, p.get("player_hosting"))
         if host in SKIP:
+            show.skipped.add(host)
             continue
         group = re.sub(r"\s+", " ", p.get("translator_title") or "").strip()
         out.append({"source": "docchi", "host": host, "group": group, "url": url, "audio": audio_of(group)})
@@ -413,7 +416,8 @@ def extract(url, quality="best"):
         raise PLError("yt-dlp took too long", 504)
     if p.returncode != 0:
         err = [ln for ln in p.stderr.splitlines() if ln.strip()]
-        raise PLError(re.sub(r"^ERROR:\s*", "", err[-1])[:300] if err else "yt-dlp failed", 502)
+        msg = re.sub(r"^ERROR:\s*(\[[^]]*\]\s*)?", "", err[-1]) if err else "yt-dlp failed"
+        raise PLError(re.sub(r"\s*\(caused by .*$", "", msg)[:200], 502)
     info = json.loads(p.stdout.splitlines()[-1])
     if "requested_formats" in info and not info.get("url"):
         info = dict(info, **info["requested_formats"][0])
@@ -430,6 +434,10 @@ def stream(show, num, quality="best", pick=None, tries=5, web=False):
     web: a browser plays it, so DASH only when nothing else works"""
     ps = players(show, num)
     if not ps:
+        if show.skipped:
+            raise PLError(f"Episode {num} has Polish players only on {', '.join(sorted(show.skipped))}, "
+                          "which do not work (sibnet blocks everyone outside Russia, filemoon needs a browser, "
+                          "mega cannot be streamed)", 404)
         raise PLError(f"No Polish version of episode {num} was found", 404)
     if pick is not None and not 0 <= pick < len(ps):
         raise PLError("No such player", 400)
