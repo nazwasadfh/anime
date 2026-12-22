@@ -247,23 +247,24 @@ def episode_path(slug, num):
 
 
 def players(slug, ep_id, num=None):
-    """[{id, host, audio, sub, quality, group}]
-
-    The site answers "Odśwież stronę" (refresh the page) unless this session
-    opened the episode's page first, as a browser does before it asks."""
+    """[{id, host, audio, sub, quality, group}]"""
     c = get_client()
     c.ensure_login()
     page = episode_path(slug, num)
     data = None
-    for attempt in range(3):
-        if attempt == 2:
+    for attempt in (0, 1):
+        if attempt:
             c.login()
         c.request(page)
-        data = c.command("get_player_list", {"id": ep_id}, page, in_body=(attempt == 1))
+        data = c.command("get_player_list", {"id": ep_id}, page)
         try:
             return parse_players(data)
         except (ValueError, TypeError, KeyError, AttributeError):
-            continue
+            if isinstance(data, str) and "Odśwież" in data:
+                # since late 2026 the site asks for a Cloudflare Turnstile check
+                # (a captcha) before every player list; anime does not get past it
+                raise OAError("OglądajAnime now asks for a captcha (Cloudflare Turnstile) before it lists "
+                              "the players, so anime cannot play from it. Use ani-cli, or the site in a browser.", 503)
     raise OAError(f"OglądajAnime: {strip_tags(str(data))[:200] or 'no player list'}"
                   " (run with ANIME_OA_DEBUG=1 to see the answers)", 502)
 

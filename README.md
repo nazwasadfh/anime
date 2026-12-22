@@ -106,6 +106,10 @@ Any other option goes to ani-cli: `-e`, `-q`, `-S`, `-d` (download), `-v` (vlc),
 
 ## OglądajAnime: Polish audio and subtitles
 
+> **Not working at the moment.** Since late 2026 ogladajanime.pl asks for a Cloudflare
+> Turnstile check (a captcha) before every player list, and `anime` does not get past
+> captchas. Searching and episode lists still work; playing does not.
+
 The second source, next to ani-cli. [ogladajanime.pl](https://ogladajanime.pl) has
 Polish subtitles, Polish dubbing and voice-over. It shows episodes only to signed-in
 users, so it needs your account there.
