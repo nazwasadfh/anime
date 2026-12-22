@@ -5,7 +5,9 @@
             [--mode dub] [--quality 480] [--jobs 3] [--out <folder>]
 
 Speed and size: the episodes come at a low resolution as they are (no
-re-encoding, which would take hours), several at once, each in many parallel
+re-encoding) when the site has them; when it has only larger ones, each is made smaller
+with ffmpeg after it downloads (the graphics chip on a Mac, x264 at a fast preset
+elsewhere) while the next ones download. Several episodes come at once, each in many parallel
 pieces (yt-dlp); the zip only stores them (video does not compress further).
 """
 
@@ -148,6 +150,56 @@ def fetch(link, dest, height):
         raise RuntimeError(f"{ytdlp_err}; {err}" if ytdlp_err else err)
 
 
+# --- making it smaller ----------------------------------------------------------
+
+encode_lock = threading.Lock()  # one encode at a time: each uses every processor core
+_encoder = None
+
+
+def probe_height(path):
+    exe = shutil.which("ffprobe")
+    if not exe:
+        return 0
+    p = subprocess.run([exe, "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=height",
+                        "-of", "csv=p=0", path], capture_output=True, text=True)
+    try:
+        return int(p.stdout.strip().splitlines()[0])
+    except (ValueError, IndexError):
+        return 0
+
+
+def encoder(ffmpeg):
+    """the fastest H.264 encoder there is: the graphics chip's on a Mac, else x264 at a fast preset"""
+    global _encoder
+    if _encoder is None:
+        have = subprocess.run([ffmpeg, "-hide_banner", "-encoders"], capture_output=True, text=True).stdout
+        if sys.platform == "darwin" and "h264_videotoolbox" in have:
+            _encoder = "h264_videotoolbox"
+        elif "libx264" in have:
+            _encoder = "libx264"
+        else:
+            _encoder = "h264"
+    return _encoder
+
+
+def shrink(src, dest, height):
+    """src scaled down to the height, about 1.5 kbit/s a line (480p: 720 kbit/s, ~110 MB for 24 minutes)"""
+    ffmpeg = shutil.which("ffmpeg")
+    rate = int(height * 1.5)
+    enc = encoder(ffmpeg)
+    video = ["-c:v", enc, "-b:v", f"{rate}k", "-maxrate", f"{int(rate * 1.4)}k", "-bufsize", f"{rate * 2}k"]
+    if enc == "libx264":
+        video = ["-c:v", "libx264", "-preset", "veryfast", "-crf", "24",
+                 "-maxrate", f"{rate}k", "-bufsize", f"{rate * 2}k"]
+    cmd = [ffmpeg, "-nostdin", "-loglevel", "error", "-y", "-i", src, "-map", "0:v:0", "-map", "0:a:0?",
+           "-vf", f"scale=-2:{height}", *video, "-pix_fmt", "yuv420p",
+           "-c:a", "aac", "-b:a", "96k", "-ac", "2", "-movflags", "+faststart", dest]
+    with encode_lock:
+        p = subprocess.run(cmd, capture_output=True, text=True)
+    if p.returncode != 0:
+        raise RuntimeError("making it smaller failed: " + (p.stderr.strip().splitlines() or ["ffmpeg"])[-1])
+
+
 def safe(name):
     name = re.sub(r"\s*:\s*", " - ", name)
     return re.sub(r"\s+", " ", re.sub(r'[\\/*?"<>|]+', " ", name)).strip(" -") or "anime"
@@ -163,6 +215,7 @@ def main():
     ap.add_argument("--quality", type=int, default=480)
     ap.add_argument("--jobs", type=int, default=3)
     ap.add_argument("--out", default=".")
+    ap.add_argument("--keep", action="store_true", help="never re-encode, even when the site has only large files")
     a = ap.parse_args()
 
     eps = a.episodes.split()
@@ -177,7 +230,24 @@ def main():
         dest = os.path.join(tmp, name)
         link = choose(links(a.anime, a.id, ep, a.mode), a.quality)
         fetch(link, dest, a.quality)
-        return name, dest
+        h = probe_height(dest)
+        note = ""
+        # the site had nothing at the height: make it smaller here (the next episodes
+        # keep downloading meanwhile)
+        if h > a.quality + 40 and not a.keep and shutil.which("ffmpeg"):
+            big = os.path.getsize(dest)
+            small = dest + ".small.mp4"
+            try:
+                shrink(dest, small, a.quality)
+            finally:
+                if os.path.exists(small) and os.path.getsize(small) >= big:
+                    os.remove(small)  # no gain: keep the original
+            if os.path.exists(small):
+                os.replace(small, dest)
+                note = f" (the site had {h}p only, {big / 1e6:.0f} MB; made smaller)"
+        elif h > a.quality + 40:
+            note = f" (the site had {h}p only)"
+        return name, dest, note
 
     say(f"Downloading {len(eps)} episodes of {a.title}, {a.mode}, up to {a.quality}p, {a.jobs} at a time")
     try:
@@ -186,7 +256,7 @@ def main():
             for j in as_completed(jobs):
                 ep = jobs[j]
                 try:
-                    name, dest = j.result()
+                    name, dest, note = j.result()
                 except Exception as e:  # one episode failing does not stop the rest
                     failed.append(ep)
                     say(f"  episode {ep}: failed ({str(e)[:120]})")
@@ -197,7 +267,7 @@ def main():
                 z.write(dest, f"{title}/{name}")
                 os.remove(dest)
                 done[ep] = size
-                say(f"  [{len(done) + len(failed)}/{len(eps)}] episode {ep}: {size / 1e6:.0f} MB")
+                say(f"  [{len(done) + len(failed)}/{len(eps)}] episode {ep}: {size / 1e6:.0f} MB{note}")
     except KeyboardInterrupt:
         say("Stopped.")
         shutil.rmtree(tmp, ignore_errors=True)

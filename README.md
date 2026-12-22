@@ -115,11 +115,15 @@ anime --pack -q 360 -r 1-12 one piece   # smaller, episodes 1 to 12
 anime --pack --sub -o ~/Videos frieren  # Japanese audio, into ~/Videos
 ```
 
-The episodes come at 480p (`-q 360` for smaller files, about half), as the site sends
-them: nothing is re-encoded, which would take hours. Three episodes download at once
-(`-j`), each in eight parallel pieces when yt-dlp is installed (else ffmpeg). The zip
-only stores the videos, since video does not compress further. An episode that fails
-is listed at the end; run again with `-r` for it. Needs python3 and yt-dlp or ffmpeg.
+The episodes come at 480p (`-q 360` for smaller files) when the site has that size,
+as they are. Some anime are there at 1080p only: each episode is then made smaller with
+ffmpeg right after it downloads, while the next ones keep downloading, to about 100 MB
+for 24 minutes at 480p. That uses the graphics chip on a Mac (well under a minute an
+episode) and x264 at a fast preset elsewhere (a few minutes an episode); `-k` keeps the
+site's files instead. Three episodes download at once (`-j`), each in eight parallel
+pieces when yt-dlp is installed (else ffmpeg). The zip only stores the videos, since
+video does not compress further. An episode that fails is listed at the end; run again
+with `-r` for it. Needs python3 and ffmpeg; yt-dlp makes it faster.
 
 ## Polish (beta)
 

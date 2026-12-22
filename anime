@@ -23,7 +23,7 @@
 # Parts adapted from ani-cli (https://github.com/pystardust/ani-cli), GPL-3.0.
 
 # shellcheck disable=SC2034,SC2154 # variables used by the functions loaded from ani-cli
-version_number="1.8.1"
+version_number="1.8.2"
 repo="nazwasadfh/anime"
 repo_raw="${ANIME_RAW:-https://raw.githubusercontent.com/$repo/main}"
 
@@ -570,13 +570,14 @@ pl_continue() {
 
 # command line: anime --pack [-q <height>] [-r <episodes>] [-j <at once>] [-o <folder>] <query>
 pack_cli() {
-    _q="" _h=480 _r="" _j=3 _o="${env_dl:-${cfg_download_dir:-.}}"
+    _q="" _h=480 _r="" _j=3 _keep="" _o="${env_dl:-${cfg_download_dir:-.}}"
     while [ $# -gt 0 ]; do
         case "$1" in
             -q | --quality) _h="${2:-}" && shift ;;
             -r | --range | -e | --episode) _r="${2:-}" && shift ;;
             -j | --jobs) _j="${2:-}" && shift ;;
             -o | --out) _o="${2:-}" && shift ;;
+            -k | --keep) _keep=--keep ;;
             -*) die "Unknown option for --pack: $1" ;;
             *) _q="${_q:+$_q }$1" ;;
         esac
@@ -615,7 +616,7 @@ pack_cli() {
         [ -n "$_eps" ] || die "No episodes in $_r"
     fi
     python3 "$_wd/pack.py" --anime "$self" --id "$_id" --title "$_title" --episodes "$(printf "%s" "$_eps" | tr '\n' ' ')" \
-        --mode "$_mode" --quality "$_h" --jobs "$_j" --out "$_o" >/dev/null
+        --mode "$_mode" --quality "$_h" --jobs "$_j" --out "$_o" $_keep >/dev/null
 }
 
 # command line: anime --pl [-e <episode>] [-q <quality>] <query>
@@ -728,7 +729,8 @@ help_info() {
           --pl-dub            Polish dubbing or voice-over (beta) for this run
       -z, --pack <query>      Download a whole series, English dub, into one zip
                               -q 480 picture height (360 is smaller), -r 1-12 episodes,
-                              -j 3 episodes at once, -o folder; --sub for Japanese
+                              -j 3 episodes at once, -o folder, -k keep the site's size
+                              (else larger episodes are made smaller); --sub for Japanese
       -U, --update            Update anime and ani-cli
           --check             Check that the web browser works with this ani-cli
       -V, --version
