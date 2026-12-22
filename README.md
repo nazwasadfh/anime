@@ -85,6 +85,7 @@ anime frieren -e 1           # like ani-cli: search and play episode 1
 anime --dub -q 720 blue lock # dub, 720p
 anime -c                     # continue (ani-cli -c)
 anime --settings             # change the saved settings
+anime --pack frieren         # the whole series, English dub, in one zip
 ```
 
 | Option | Description |
@@ -96,13 +97,29 @@ anime --settings             # change the saved settings
 | `-m`, `--menu` | Show the menu |
 | `--settings` | Change the settings |
 | `-H`, `--history` | Watched series: next episode, replay, remove |
-| `--sub`, `--dub`, `--pl` | Language for this run: Japanese, English dub, Polish (beta) |
+| `--sub`, `--dub` | Japanese audio with English subtitles, or English audio, for this run |
+| `--pl`, `--pl-dub` | Polish subtitles, or Polish dubbing and voice-over (beta), for this run |
+| `-z`, `--pack <query>` | Download a whole series into one zip (see below) |
 | `-U`, `--update` | Update anime and ani-cli |
 | `--check` | Check that the web browser supports the installed ani-cli |
 | `-V`, `--version`, `-h`, `--help`, `--ani-help` | Versions, help, ani-cli's help |
 
 Any other option goes to ani-cli: `-e`, `-q`, `-S`, `-d` (download), `-v` (vlc),
 `-s` (syncplay), `--skip`, `-N`, `--rofi`, ...
+
+### A whole series in a zip
+
+```sh
+anime --pack frieren                 # English dub, 480p, every episode
+anime --pack -q 360 -r 1-12 one piece   # smaller, episodes 1 to 12
+anime --pack --sub -o ~/Videos frieren  # Japanese audio, into ~/Videos
+```
+
+The episodes come at 480p (`-q 360` for smaller files, about half), as the site sends
+them: nothing is re-encoded, which would take hours. Three episodes download at once
+(`-j`), each in eight parallel pieces when yt-dlp is installed (else ffmpeg). The zip
+only stores the videos, since video does not compress further. An episode that fails
+is listed at the end; run again with `-r` for it. Needs python3 and yt-dlp or ffmpeg.
 
 ## Polish (beta)
 
