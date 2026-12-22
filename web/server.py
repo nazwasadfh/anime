@@ -823,7 +823,7 @@ class Handler(BaseHTTPRequestHandler):
         if hit is None:
             hit = cache.put(key, pl_call(pl.stream, pl_show(al), ep, quality, pick, web=True), 600)
         link, found, i = hit
-        return {"src": proxy_url(link["video"], link["referer"], ""), "hls": link["hls"], "dash": link["dash"],
+        return {"src": proxy_url(link["video"], link["referer"], link.get("origin", "")), "hls": link["hls"], "dash": link["dash"],
                 "subs": "", "mode": "pl",
                 "title": title_of(al, media_detail(al)),
                 "options": [{"i": n, "label": pl.label(p)} for n, p in enumerate(found)], "selected": i}

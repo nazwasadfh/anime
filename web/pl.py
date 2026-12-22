@@ -37,6 +37,8 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
+import hosts
+
 DOCCHI = os.environ.get("ANIME_DOCCHI_URL") or "https://api.docchi.pl/v1"
 CDA = os.environ.get("ANIME_CDA_URL") or "https://www.cda.pl"
 ANILIST = os.environ.get("ANIME_ANILIST_URL") or "https://graphql.anilist.co"
@@ -45,9 +47,10 @@ API_AGENT = "anime (https://github.com/nazwasadfh/anime)"
 YOUTUBE = os.environ.get("ANIME_PL_YOUTUBE", "1") != "0"
 
 # hosts in the order to try them; mega cannot be streamed
-HOSTS = ["cda", "dailymotion", "vk", "sibnet", "rumble", "ok.ru", "streamwish", "filemoon", "voe",
-         "mp4upload", "streamtape", "lulustream", "gdrive", "youtube"]
-SKIP = ("mega",)
+HOSTS = ["cda", "dailymotion", "vk", "sibnet", "rumble", "ok.ru", "voe", "vidara", "savefiles", "veev",
+         "streamwish", "packed", "mp4upload", "streamtape", "lulustream", "gdrive", "youtube"]
+# mega cannot be streamed; filemoon asks for a proof-of-work and browser checks
+SKIP = ("mega", "filemoon")
 JUNK = re.compile(r"zwiastun|trailer|teaser|\bamv\b|opening|ending|\bop\b|\bed\b|reakcj|recenzj|podcast|"
                   r"review|reaction|\bpv\b|promo|shorts|\bost\b|cover|edit\b|fandub|parod|tutorial|piano", re.I)
 
@@ -171,6 +174,11 @@ def host_of(url, given=""):
         return "gdrive"
     if "youtu" in u:
         return "youtube"
+    if "filemoon" in g or u.startswith("byse") or "filemoon" in u:
+        return "filemoon"
+    k = hosts.kind(url)
+    if k:
+        return {"savefiles": "bigwarp" if "bigwarp" in u else "savefiles", "packed": g or "packed"}.get(k, k)
     for h in HOSTS + list(SKIP):
         if h in u or h.replace(".", "") == g:
             return h
@@ -323,7 +331,14 @@ def height(q):
 
 
 def extract(url, quality="best"):
-    """yt-dlp: {video, referer, user_agent, hls}"""
+    """{video, referer, user_agent, origin, hls, dash}: hosts.py, else yt-dlp"""
+    try:
+        got = hosts.resolve(url)
+    except hosts.HostError as e:
+        raise PLError(str(e))
+    if got:
+        path = got["video"].split("?")[0]
+        return dict(got, hls=".m3u8" in path, dash=path.endswith(".mpd"))
     exe = shutil.which("yt-dlp")
     if not exe:
         raise PLError("Polish needs yt-dlp to play the videos. Install it: https://github.com/yt-dlp/yt-dlp", 500)
@@ -349,7 +364,7 @@ def extract(url, quality="best"):
     proto = info.get("protocol") or ""
     path = info["url"].split("?")[0]
     return {"video": info["url"], "referer": hdr.get("Referer") or url, "user_agent": hdr.get("User-Agent") or AGENT,
-            "hls": "m3u8" in proto or path.endswith(".m3u8"), "dash": "dash" in proto or ".mpd" in path}
+            "origin": "", "hls": "m3u8" in proto or path.endswith(".m3u8"), "dash": "dash" in proto or ".mpd" in path}
 
 
 def stream(show, num, quality="best", pick=None, tries=5, web=False):
