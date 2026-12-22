@@ -23,7 +23,7 @@
 # Parts adapted from ani-cli (https://github.com/pystardust/ani-cli), GPL-3.0.
 
 # shellcheck disable=SC2034,SC2154 # variables used by the functions loaded from ani-cli
-version_number="1.8.0"
+version_number="1.8.1"
 repo="nazwasadfh/anime"
 repo_raw="${ANIME_RAW:-https://raw.githubusercontent.com/$repo/main}"
 

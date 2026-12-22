@@ -98,12 +98,26 @@ def variant(url, hdr, height):
     return (best or small or (0, url))[1]
 
 
+_picky = None
+
+
+def picky(ffmpeg):
+    """the sites hide HLS pieces under names like .jpg; newer ffmpeg refuses them unless
+    told not to (ani-cli does the same)"""
+    global _picky
+    if _picky is None:
+        p = subprocess.run([ffmpeg, "-hide_banner", "-h", "demuxer=hls"], capture_output=True, text=True)
+        _picky = ["-extension_picky", "0"] if "extension_picky" in p.stdout else []
+    return _picky
+
+
 def fetch(link, dest, height):
     """one episode to dest (.mp4); yt-dlp when there is one (parallel pieces), else ffmpeg"""
     hdr = headers(link)
     ytdlp, ffmpeg = shutil.which("yt-dlp"), shutil.which("ffmpeg")
     if ytdlp and not link["audio"]:
-        cmd = [ytdlp, "--no-warnings", "--quiet", "--no-part", "-N", "8", "--retries", "5",
+        cmd = [ytdlp, "--no-warnings", "--quiet", "--no-part", "-N", "8", "--retries", "5", "--fragment-retries", "10",
+               "--no-skip-unavailable-fragments",
                "-f", f"b[height<={height}]/bv*[height<={height}]+ba/w", "-o", dest, "--user-agent", hdr["User-Agent"]]
         if ffmpeg:
             cmd += ["--remux-video", "mp4"]
@@ -113,20 +127,25 @@ def fetch(link, dest, height):
         p = subprocess.run(cmd + [link["video"]], capture_output=True, text=True, stdin=subprocess.DEVNULL)
         if p.returncode == 0:
             return
+        err = [ln for ln in p.stderr.splitlines() if ln.strip()]
+        ytdlp_err = "yt-dlp: " + (err[-1] if err else "failed")
+        if os.path.exists(dest):
+            os.remove(dest)
         if not ffmpeg:
-            err = [ln for ln in p.stderr.splitlines() if ln.strip()]
-            raise RuntimeError(err[-1] if err else "yt-dlp failed")
+            raise RuntimeError(ytdlp_err)
+    else:
+        ytdlp_err = ""
     if not ffmpeg:
         raise RuntimeError("needs yt-dlp or ffmpeg")
     head = "".join(f"{k}: {v}\r\n" for k, v in hdr.items())
     src = variant(link["video"], hdr, height) if link["hls"] or ".m3u8" in link["video"] else link["video"]
-    cmd = [ffmpeg, "-nostdin", "-loglevel", "error", "-y", "-headers", head, "-i", src]
+    cmd = [ffmpeg, "-nostdin", "-loglevel", "error", "-y", *picky(ffmpeg), "-headers", head, "-i", src]
     if link["audio"]:
-        cmd += ["-headers", head, "-i", link["audio"], "-map", "0:v:0", "-map", "1:a:0"]
-    p = subprocess.run(cmd + ["-c", "copy", "-bsf:a", "aac_adtstoasc", "-movflags", "+faststart", dest],
-                       capture_output=True, text=True)
+        cmd += [*picky(ffmpeg), "-headers", head, "-i", link["audio"], "-map", "0:v:0", "-map", "1:a:0"]
+    p = subprocess.run(cmd + ["-c", "copy", "-movflags", "+faststart", dest], capture_output=True, text=True)
     if p.returncode != 0:
-        raise RuntimeError((p.stderr.strip().splitlines() or ["ffmpeg failed"])[-1])
+        err = "ffmpeg: " + (p.stderr.strip().splitlines() or ["failed"])[-1]
+        raise RuntimeError(f"{ytdlp_err}; {err}" if ytdlp_err else err)
 
 
 def safe(name):
