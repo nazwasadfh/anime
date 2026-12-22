@@ -153,9 +153,9 @@ anime --web
 | Anime | Banner, poster, score, studio, genres, description, related series, recommendations, episodes with thumbnails and watched marks, sub/dub switch, a play button that resumes or goes to the next episode |
 | Player | Plays in the browser with English subtitles, quality/server choice, sub/dub switch, resume, next-episode countdown. Keys: space, ←/→, `f`, `c` (subtitles), `N`/`P` (next/previous) |
 | History | Everything you watched here or with ani-cli |
-| Settings | Sub/dub, quality, player, skip intro, download folder |
+| Settings | Audio and subtitles, quality, player, skip intro, download folder |
 
-On a phone the pages use a bottom tab bar, and turning the phone sideways during an
+The menu is a sidebar: on a phone it opens from the menu button, on a wide screen the button folds it to icons. Turning the phone sideways during an
 episode switches to full screen. The browser can add the page to the home screen as an
 app, and the lock screen shows the title with play, pause and next-episode buttons.
 
